@@ -53,7 +53,14 @@ let maintenanceRestoringUser = null;
 function maintenanceAllowsApp() {
     return !window.dhndMaintenance || window.dhndMaintenance.guard();
 }
+function offlineDraftMode() {
+    return window.dhndMaintenance?.state.offline === true && maintenanceAllowsApp();
+}
+function maintenanceOnlineReady() {
+    return navigator.onLine !== false && (window.dhndMaintenance?.guardOnline?.() ?? maintenanceAllowsApp());
+}
 function mainMaintenanceChanged(state) {
+    if (typeof updateOfflineStatus === 'function') updateOfflineStatus();
     if (maintenanceDomReady && state.ready && !state.waitingForConnection && maintenanceSavedSession) {
         const saved = maintenanceSavedSession;
         maintenanceSavedSession = null;
@@ -95,9 +102,18 @@ function mainMaintenanceChanged(state) {
         return;
     }
     if (!maintenanceDomReady) return;
+    if (state.offline) {
+        if (currentTab === 'adm' && currentAdmSection && !['menu','events','results'].includes(currentAdmSection)) openAdmSection('menu');
+        window.DHNDDirectDesk?.refresh();
+        return;
+    }
     if (database && !activeDatabaseRef) startDatabaseSync();
     if (loggedUser && !maintenanceAppOpened) initApp(true);
     else if (!loggedUser && !maintenanceRestoringUser) mostrarLoginInicial();
+    if (state.onlineReady && loggedUser && typeof flushOfflineJournal === 'function') {
+        if (rosterReady()) void flushOfflineJournal();
+        else if (rosterConnected) void confirmRosterFromFirebase();
+    }
 }
 let currentPayId = null;
 let currentFilterStatus = 'ALL'; let tempEvtIdExtra = null;
@@ -632,6 +648,15 @@ const showLoginAfterLogout = loadStartupSession();
 window.dhndMaintenance = window.DHNDMaintenance.create({
     database, auth, databaseURL: firebaseConfig.databaseURL,
     identity: () => loggedUser || maintenanceRestoringUser || maintenanceSavedSession?.user,
+    offlineIdentity: () => {
+        if (!maintenanceAppOpened || !loggedUser) return null;
+        const a = auth?.currentUser;
+        const cpf = cleanCPF(loggedUser.cpf);
+        if (!a?.uid || loggedUser.uid !== a.uid || a.email?.toLowerCase() !== cpf + '@dhpe.com.br' ||
+            typeof offlineAuthorityUid === 'undefined' || offlineAuthorityUid !== a.uid) return null;
+        return typeof verifiedLoginIdentity !== 'undefined' && verifiedLoginIdentity?.uid === a.uid && verifiedLoginIdentity.cpf === cpf
+            ? {uid:a.uid, cpf} : null;
+    },
     onChange: state => { void Promise.resolve().then(() => mainMaintenanceChanged(window.dhndMaintenance.state || state)); },
     onLogin: () => mostrarLoginInicial(),
     onLogout: () => window.fazerLogout()
@@ -848,6 +873,208 @@ window.isCarteirinhaLiberada = function(user) {
 };
 
 let pendingSaves = new Set(); let saveTimeout = null;
+// A confirmed roster and a scoped durable journal are kept separate from the optimistic UI.
+let offlineAuthorityUid = '', localJournal = null, localJournalScope = '', journalDraining = null;
+const offlineServerScoring = Object.create(null), offlineScoringView = Object.create(null);
+const offlineClone = value => JSON.parse(JSON.stringify(value ?? null));
+const offlineRows = value => (Array.isArray(value) ? value : value && typeof value === 'object' ? Object.values(value) : []).filter(Boolean);
+
+function offlineTimingActor() {
+    const account = auth?.currentUser;
+    const cpf = loggedUser ? cleanCPF(loggedUser.cpf) : '';
+    if (!maintenanceAppOpened || !maintenanceAllowsApp() || DB_KEY.includes('archive') || !account?.uid ||
+        account.uid !== offlineAuthorityUid || account.email?.toLowerCase() !== cpf + '@dhpe.com.br' ||
+        loggedUser?.uid !== account.uid || verifiedLoginIdentity?.uid !== account.uid || verifiedLoginIdentity.cpf !== cpf) return null;
+    const profile = selectAuthenticatedProfile(offlineRows(rosterState.raw), cpf, account.uid).user;
+    return profile?.uid === account.uid ? profile : null;
+}
+
+function currentOfflineJournal() {
+    const actor = offlineTimingActor();
+    if (!actor || !window.DHNDOfflineJournal) return null;
+    const key = JSON.stringify([firebaseConfig.projectId, DB_KEY, actor.uid]);
+    if (key !== localJournalScope) {
+        localJournal = window.DHNDOfflineJournal.create({storage:localStorage, project:firebaseConfig.projectId, root:DB_KEY, uid:actor.uid});
+        localJournalScope = key;
+    }
+    return localJournal;
+}
+
+function journalForDisplay() {
+    try { return currentOfflineJournal(); } catch (_) { return null; }
+}
+
+function hasJournalWork() {
+    try { return (currentOfflineJournal()?.pendingCount() || 0) > 0; } catch (_) { return true; }
+}
+function offlineHasQueuedScoring(moduleName) {
+    try {return !!currentOfflineJournal()?.list().some(entry=>entry.plan?.module===moduleName);}
+    catch (_) {return true;}
+}
+
+function recordOfflineRoster(account) {
+    offlineAuthorityUid=account?.uid || '';
+    const cpf=loggedUser ? cleanCPF(loggedUser.cpf) : '';
+    if (account?.uid && loggedUser?.uid===account.uid && account.email?.toLowerCase()===cpf+'@dhpe.com.br' &&
+        selectAuthenticatedProfile(offlineRows(rosterState.raw),cpf,account.uid).user?.uid===account.uid) {
+        verifiedLoginIdentity={cpf,uid:account.uid};
+        window.dhndMaintenance?.confirmOpenSession?.();
+    }
+}
+
+function overlayOfflineProfile() {
+    const actor=offlineTimingActor(), journal=journalForDisplay();
+    if (!actor || !journal || !journal.list().some(entry=>entry.plan?.module==='users')) return;
+    const rows=offlineRows(journal.overlay('users',rosterState.raw));
+    const profile=selectAuthenticatedProfile(rows,cleanCPF(actor.cpf),actor.uid).user;
+    if (!profile) return;
+    db.users=db.users.map(user=>{
+        if(user.uid!==actor.uid) return user;
+        const copy={...user,...profile}, key=rosterState.keys.get(user);
+        if(key!=null) rosterState.keys.set(copy,key);
+        return copy;
+    });
+    loggedUser=db.users.find(user=>user.uid===actor.uid) || loggedUser;
+}
+
+function queueOwnOfflineProfile(fields) {
+    try {
+        const actor=offlineTimingActor(), journal=currentOfflineJournal();
+        if (!actor || !journal) throw new Error('AGUARDE A ATUALIZAÇÃO DE SEU PERFIL ANTES DE SALVAR SEM INTERNET.');
+        const before=offlineRows(journal.overlay('users',rosterState.raw));
+        const after=before.map(user=>user.uid===actor.uid ? {...user,...fields} : user);
+        const plan=window.DHNDOfflineJournal.diff('users',before,after,{actorUid:actor.uid,actorCpf:cleanCPF(actor.cpf)});
+        if (!plan || !canJournalPlan(plan,actor)) throw new Error('ESTES DADOS PRECISAM DE INTERNET PARA SEREM ALTERADOS.');
+        journal.enqueue(plan);
+        overlayOfflineProfile(); updateOfflineStatus();
+        if (maintenanceOnlineReady() && rosterReady()) void flushOfflineJournal();
+        return true;
+    } catch (error) {toast(error?.message || 'NÃO FOI POSSÍVEL GUARDAR OS DADOS DO PERFIL.', 'error');return false;}
+}
+
+function canJournalPlan(plan, actor) {
+    if (!actor || !plan || !Array.isArray(plan.changes)) return false;
+    if (plan.module === 'users') return plan.changes.every(change => {
+        try {const [uid,cpf]=JSON.parse(change.identity);return uid===actor.uid && cpf===cleanCPF(actor.cpf);} catch (_) {return false;}
+    });
+    if (plan.module === 'events') return isSuperAdmin(actor);
+    if (plan.module === 'tempos') return plan.changes.every(change => {
+        try {
+            const [evtId]=JSON.parse(change.identity);
+            if(!offlineRows(db.events).some(event=>String(event.id)===String(evtId) && event.status!=='CANCELLED')) return false;
+            return isSuperAdmin(actor) || (actor.role === 'ORGANIZER' && Object.values(actor.allowedEvts || {}).some(id=>String(id)===String(evtId)));
+        } catch (_) {return false;}
+    });
+    return false;
+}
+
+function updateOfflineStatus() {
+    const banner = document.getElementById('offline-sync-banner');
+    if (!banner) return;
+    const active = window.dhndMaintenance?.state.offline === true;
+    let entries = [], inaccessible = false;
+    try { entries = currentOfflineJournal()?.list() || []; } catch (_) { inaccessible = true; }
+    const conflicts = entries.filter(entry => entry.status !== 'pending').length;
+    const pending = entries.length - conflicts;
+    banner.hidden = !maintenanceAppOpened || (!active && !entries.length && !inaccessible);
+    const text = banner.querySelector('[data-offline-message]');
+    if (text) text.textContent = (active ? 'SEM INTERNET · trabalhando com os dados carregados. ' : '') +
+        (pending ? `${pending} alteração(ões) guardada(s) neste aparelho, aguardando confirmação. ` : '') +
+        (conflicts ? `${conflicts} pendência(s) precisam de conferência: o servidor foi preservado. ` : '') +
+        (inaccessible ? 'Não foi possível ler as pendências deste aparelho. ' : '');
+    const backup = banner.querySelector('button');
+    if (backup) backup.hidden = !entries.length;
+}
+
+window.exportOfflinePending = function() {
+    try {
+        const entries = currentOfflineJournal()?.list() || [];
+        if (!entries.length) return;
+        const file = new Blob([JSON.stringify({version:1,season:SYSTEM_YEAR,entries},null,2)], {type:'application/json'});
+        const url = URL.createObjectURL(file), a = document.createElement('a');
+        a.href=url; a.download='DH-ND-pendencias-'+SYSTEM_YEAR+'.json'; a.click();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+    } catch (_) { toast('NÃO FOI POSSÍVEL EXPORTAR AS PENDÊNCIAS.', 'error'); }
+};
+
+function captureOfflineScoring(data) {
+    if (navigator.onLine === false || offlineDraftMode()) return;
+    for (const moduleName of ['events','tempos']) {
+        if (!persistScoringModule.pendingWrites?.has(DB_KEY+'/'+moduleName)) offlineServerScoring[moduleName] = offlineClone(data[moduleName] ?? null);
+    }
+    const journal = journalForDisplay();
+    if (journal) for (const moduleName of ['events','tempos']) data[moduleName] = journal.overlay(moduleName, data[moduleName]);
+}
+
+function captureOfflineView() {
+    for (const name of ['events','tempos']) if (Object.hasOwn(offlineServerScoring,name)) offlineScoringView[name] = offlineClone(db[name]);
+}
+
+function offlineConfirmedTimes() {
+    return Object.hasOwn(offlineServerScoring,'tempos') ? offlineRows(offlineServerScoring.tempos) : db.tempos;
+}
+
+function offlineQueuedResult(record) {
+    const identity = window.DHNDOfflineJournal?.identity('tempos',record);
+    if (!identity) return false;
+    try {return !!currentOfflineJournal()?.list().some(entry=>entry.plan?.module==='tempos' && entry.plan.changes.some(change=>change.identity===identity));}
+    catch (_) {return false;}
+}
+
+function queueScoringDraft(moduleName, records) {
+    try {
+        const actor = offlineTimingActor(), journal = currentOfflineJournal();
+        if (!actor || !journal || !Object.hasOwn(offlineScoringView,moduleName)) throw new Error('AGUARDE O CARREGAMENTO DOS DADOS ANTES DE SALVAR SEM CONEXÃO.');
+        const plan = window.DHNDOfflineJournal.diff(moduleName, offlineScoringView[moduleName], records, {actorUid:actor.uid,actorCpf:cleanCPF(actor.cpf)});
+        if (!plan || !canJournalPlan(plan,actor)) throw new Error('NÃO É POSSÍVEL GUARDAR ESTA ALTERAÇÃO SEM CONEXÃO. MANTENHA OS CAMPOS E TENTE ONLINE.');
+        journal.enqueue(plan);
+        db[moduleName]=offlineRows(offlineClone(records));
+        offlineScoringView[moduleName]=offlineClone(db[moduleName]);
+        updateOfflineStatus();
+        if (maintenanceOnlineReady() && rosterReady()) void flushOfflineJournal();
+        return true;
+    } catch (error) {
+        if (Object.hasOwn(offlineScoringView,moduleName)) db[moduleName]=offlineClone(offlineScoringView[moduleName]);
+        toast(error?.message || 'NÃO FOI POSSÍVEL GUARDAR A ALTERAÇÃO NESTE APARELHO.', 'error');
+        return false;
+    }
+}
+
+async function flushOfflineJournal() {
+    if (journalDraining || !maintenanceOnlineReady() || !rosterReady()) return journalDraining;
+    const actor = offlineTimingActor(), journal = journalForDisplay();
+    if (!actor || !journal || !journal.pendingCount()) {updateOfflineStatus();return;}
+    const root=DB_KEY, uid=actor.uid;
+    const stillAuthorized = plan => DB_KEY===root && auth?.currentUser?.uid===uid && maintenanceOnlineReady() && rosterReady() && canJournalPlan(plan,offlineTimingActor()) &&
+        (plan.module!=='tempos' || plan.changes.every(change=> {
+            try {const [id]=JSON.parse(change.identity);return offlineRows(offlineServerScoring.events).some(event=>String(event.id)===String(id) && event.status!=='CANCELLED');} catch (_) {return false;}
+        }));
+    journalDraining = (async()=>{
+        if(journal.list().some(entry=>entry.status==='pending'&&entry.plan?.module==='tempos')) {
+            const eventSnapshot=await awaitWithTimeout(database.ref(root+'/events').get(),12000,'offline/event-read','Etapas aguardando confirmação');
+            if (!maintenanceOnlineReady() || !rosterReady() || auth?.currentUser?.uid!==uid || DB_KEY!==root) return {synced:0,conflicts:0};
+            offlineServerScoring.events=offlineClone(eventSnapshot.val());
+            db.events=offlineRows(journal.overlay('events',offlineServerScoring.events));
+        }
+        return journal.replay({canSync:stillAuthorized, transaction:async(moduleName, update)=>{
+        if (!maintenanceOnlineReady() || !rosterReady() || auth?.currentUser?.uid!==uid || DB_KEY!==root) return {committed:false};
+        const ref=database.ref(root+'/'+moduleName);
+        await awaitWithTimeout(ref.get(),12000,'offline/read-timeout','Sincronização pendente');
+        if (!maintenanceOnlineReady() || !rosterReady() || auth?.currentUser?.uid!==uid || DB_KEY!==root) return {committed:false};
+        const result=await awaitWithTimeout(ref.transaction(update,undefined,false),20000,'offline/write-timeout','Confirmação pendente');
+        if (result?.committed && DB_KEY===root && auth?.currentUser?.uid===uid && moduleName!=='users') offlineServerScoring[moduleName]=offlineClone(result.snapshot.val());
+        return result;
+        }});
+    })().then(result=>{
+        if (DB_KEY!==root || auth?.currentUser?.uid!==uid) return;
+        for (const moduleName of ['events','tempos']) if (Object.hasOwn(offlineServerScoring,moduleName)) db[moduleName]=offlineRows(journal.overlay(moduleName,offlineServerScoring[moduleName]));
+        checkDbIntegrity(); captureOfflineView(); cacheDatabase(); refreshCurrentView();
+        if (result.synced && rosterConnected && maintenanceOnlineReady()) void confirmRosterFromFirebase();
+        if (result.synced) toast(`${result.synced} ALTERAÇÃO(ÕES) CONFIRMADA(S) NO FIREBASE!`);
+        if (result.conflicts) toast('HÁ ALTERAÇÕES QUE PRECISAM DE CONFERÊNCIA. AS PENDÊNCIAS FORAM PRESERVADAS.', 'error');
+    }).catch(()=>{}).finally(()=>{journalDraining=null;updateOfflineStatus();});
+    return journalDraining;
+}
 function awaitWithTimeout(promise, milliseconds, code, message) {
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(Object.assign(new Error(message), {code})), milliseconds);
@@ -862,7 +1089,11 @@ async function persistScoringModule(moduleName, records) {
     if (window.dhndMaintenance && !window.dhndMaintenance.guard()) throw Object.assign(new Error('APP EM MANUTENÇÃO'), {code:'maintenance/blocked'});
     if (DB_KEY.includes('archive')) throw Object.assign(new Error('Temporada histórica protegida'), {code:'save/archive'});
     if (!['events', 'tempos'].includes(moduleName)) throw new Error('Módulo de gravação inválido');
-    if (!database || !auth || !auth.currentUser || !navigator.onLine) {
+    if (typeof offlineDraftMode==='function' && (offlineDraftMode() || (typeof hasJournalWork==='function' && hasJournalWork()))) {
+        if (queueScoringDraft(moduleName,records)) return {queued:true};
+        throw Object.assign(new Error('Não foi possível guardar a alteração'),{code:'offline/storage'});
+    }
+    if (!database || !auth || !auth.currentUser || !navigator.onLine || (typeof maintenanceOnlineReady==='function' && !maintenanceOnlineReady())) {
         throw Object.assign(new Error('Entre online para gravar'), {code:'save/not-connected'});
     }
     const season = DB_KEY, uid = auth.currentUser.uid, target = season + '/' + moduleName;
@@ -906,6 +1137,7 @@ async function persistScoringModule(moduleName, records) {
                 release();
                 if (DB_KEY === season && auth.currentUser && auth.currentUser.uid === uid) {
                     db[moduleName] = payload;
+                    if(typeof captureOfflineView==='function') {offlineServerScoring[moduleName]=offlineClone(payload);captureOfflineView();}
                     try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (_) {}
                     try { if (typeof refreshCurrentView === 'function') refreshCurrentView(); } catch (_) {}
                     if (current.timedOut) toast('A GRAVAÇÃO ANTERIOR FOI CONFIRMADA. CONFIRA A LISTA ANTES DE SALVAR NOVAMENTE.');
@@ -933,6 +1165,12 @@ window.saveDB = function(moduleName = null, rosterOptions) {
         });
     }
     if (!maintenanceAllowsApp() || DB_KEY.includes('archive')) return;
+    if (typeof offlineDraftMode==='function' && offlineDraftMode()) {
+        const scoring=modules.filter(name=>['events','tempos'].includes(name));
+        const saved=scoring.every(name=>queueScoringDraft(name,db[name]));
+        if (modules.some(name=>!['events','tempos'].includes(name))) toast('ESTA OPERAÇÃO PRECISA DE INTERNET PARA SER CONFIRMADA.', 'error');
+        return saved && scoring.length===modules.length;
+    }
     cacheDatabase();
     if (!database) return;
     modules.forEach(name => pendingSaves.add(name));
@@ -955,6 +1193,7 @@ window.saveDB = function(moduleName = null, rosterOptions) {
             }
         });
         if (Object.keys(otherUpdates).length) {
+            if (typeof maintenanceOnlineReady==='function' && !maintenanceOnlineReady()) return;
             database.ref().update(otherUpdates).catch(error => console.warn('[SAVE] Dados auxiliares não foram gravados:', error.code || error.message));
         }
     }, 250);
@@ -981,7 +1220,13 @@ function refreshRosterPanel() {
 
 function cacheDatabase() {
     // Rascunhos locais de cadastros não entram no cache antes de o Firebase confirmar.
-    try { localStorage.setItem(DB_KEY, JSON.stringify({...db, users:Object.values(rosterState.raw || {}).filter(Boolean)})); }
+    try {
+        const snapshot={...db, users:Object.values(rosterState.raw || {}).filter(Boolean)};
+        if (typeof hasJournalWork==='function' && (hasJournalWork() || offlineDraftMode())) {
+            for(const name of ['events','tempos']) if(Object.hasOwn(offlineServerScoring,name)) snapshot[name]=offlineRows(offlineServerScoring[name]);
+        }
+        localStorage.setItem(DB_KEY, JSON.stringify(snapshot));
+    }
     catch (_) {}
 }
 
@@ -1033,6 +1278,14 @@ async function confirmRosterFromFirebase() {
         if (!stillCurrent()) return false;
         replaceRoster(rawUsers);
         rosterStatus = 'current';
+        if (typeof recordOfflineRoster==='function') {
+            recordOfflineRoster(account);
+            overlayOfflineProfile();
+            const journal=journalForDisplay();
+            if(journal) for(const name of ['events','tempos']) if(Object.hasOwn(offlineServerScoring,name)) db[name]=offlineRows(journal.overlay(name,offlineServerScoring[name]));
+            captureOfflineView(); updateOfflineStatus();
+            if (maintenanceOnlineReady()) void flushOfflineJournal();
+        }
         cacheDatabase();
     } catch (_) {
         if (!stillCurrent()) return false;
@@ -1055,7 +1308,7 @@ async function saveRosterChanges(options) {
     };
     const uid = auth?.currentUser?.uid || '';
     const cpf = loggedUser ? cleanCPF(loggedUser.cpf) : '';
-    if (!database || !maintenanceAllowsApp() || DB_KEY.includes('archive') || !rosterReady() || (!uid && !cpf)) {
+    if (!database || !maintenanceAllowsApp() || (typeof maintenanceOnlineReady==='function' && !maintenanceOnlineReady()) || DB_KEY.includes('archive') || !rosterReady() || (!uid && !cpf)) {
         rejectLocalEdits();
         return fail('AGUARDE O FIREBASE ATUALIZAR OS CADASTROS ANTES DE SALVAR.');
     }
@@ -1067,7 +1320,7 @@ async function saveRosterChanges(options) {
         return fail('O CADASTRO MUDOU OU NÃO ESTÁ DISPONÍVEL. ATUALIZE A TELA E TENTE NOVAMENTE.');
     }
     if (!plan.changes.length && !plan.create && !plan.remove && !plan.restore) return true;
-    const sameSession = () => DB_KEY === root && maintenanceAllowsApp() && rosterConnected && navigator.onLine !== false &&
+    const sameSession = () => DB_KEY === root && maintenanceAllowsApp() && (typeof maintenanceOnlineReady!=='function' || maintenanceOnlineReady()) && rosterConnected && navigator.onLine !== false &&
         (uid ? auth?.currentUser?.uid === uid : !auth?.currentUser && loggedUser && cleanCPF(loggedUser.cpf) === cpf);
     try {
         // Carrega o nó no SDK antes da transação, que pode começar sem dados locais.
@@ -1105,7 +1358,9 @@ function startDatabaseSync() {
     rosterConnectionRef = connection;
     rootRef.on('value', snapshot => {
         if (activeDatabaseRef !== rootRef || DB_KEY !== root || !maintenanceAllowsApp()) return;
+        if (typeof offlineDraftMode==='function' && offlineDraftMode()) return;
         const data = snapshot.val() || {};
+        if (typeof captureOfflineScoring==='function') captureOfflineScoring(data);
         const writes = persistScoringModule.pendingWrites;
         for (const moduleName of ['events', 'tempos']) {
             if (writes && writes.has(root + '/' + moduleName)) data[moduleName] = db[moduleName];
@@ -1115,6 +1370,7 @@ function startDatabaseSync() {
         db = data;
         if (rosterReady()) replaceRoster(rawUsers);
         checkDbIntegrity();
+        if (typeof captureOfflineView==='function') {overlayOfflineProfile();captureOfflineView();updateOfflineStatus();}
         cacheDatabase();
         refreshCurrentView();
         atualizarBadgeNotificacoes();
@@ -1147,8 +1403,13 @@ window.addEventListener('offline', () => {
     ++rosterReadNumber;
     rosterStatus = 'offline';
     refreshRosterPanel();
+    if(typeof updateOfflineStatus==='function') updateOfflineStatus();
 });
 window.addEventListener('online', () => { if (rosterConnected) void confirmRosterFromFirebase(); });
+window.setInterval(()=>{
+    if (!maintenanceOnlineReady() || !rosterReady() || !loggedUser) return;
+    try {if(currentOfflineJournal()?.list().some(entry=>entry.status==='pending')) void flushOfflineJournal();} catch (_) {}
+},15000);
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && rosterConnected) void confirmRosterFromFirebase();
 });
@@ -2378,6 +2639,9 @@ window.recuperarComChave = async function() {
 function initApp(isRestoring = false) {
     if (!maintenanceAllowsApp()) { window.dhndMaintenance.refreshIdentity(); return; }
     maintenanceAppOpened = true; 
+    if(typeof recordOfflineRoster==='function' && auth?.currentUser?.uid===offlineAuthorityUid && rosterReady()) recordOfflineRoster(auth.currentUser);
+    window.dhndMaintenance?.confirmOpenSession?.();
+    if(typeof updateOfflineStatus==='function') updateOfflineStatus();
     trocarTela('app');
     const btnAdm = document.getElementById('btn-adm');
 
@@ -2518,6 +2782,7 @@ document.querySelectorAll('.c-sec').forEach(e => { e.style.display='none'; e.cla
 else renderContent(t); }
 
 window.abrirDHClub = function() {
+    if (offlineDraftMode()) return toast('ABRA O DH-CLUB QUANDO A CONEXÃO VOLTAR.', 'error');
     window.location.href = 'dhclub.html';
 };
 
@@ -2539,6 +2804,13 @@ window.salvarFullProfile = async function() {
         uf:document.getElementById('prof-edit-uf').value,
         cbc:document.getElementById('prof-edit-cbc')?.value || ''
     };
+    if (typeof offlineDraftMode==='function' && (offlineDraftMode() || (typeof offlineHasQueuedScoring==='function' && offlineHasQueuedScoring('users')))) {
+        if (String(profile.cbc || '')!==String(fields.cbc || '')) return toast('A LICENÇA PRECISA DE CONEXÃO PARA SER ALTERADA.', 'error');
+        const {cbc,...localFields}=fields;
+        if(!queueOwnOfflineProfile(localFields)) return;
+        updateCardLive();
+        return toast('DADOS GUARDADOS NO APARELHO. SERÃO CONFIRMADOS QUANDO A INTERNET VOLTAR.');
+    }
     Object.assign(profile, fields);
     if (!await saveDB('users')) return;
     if (loggedUser?.cpf === cpf) {
@@ -5788,6 +6060,10 @@ function tryOpenAdmin(force = false) {
 }
 
 window.openAdmSection = function(sec) { 
+    if (typeof offlineDraftMode==='function' && offlineDraftMode() && !['menu','events','results'].includes(sec)) {
+        toast('ESTA SEÇÃO PRECISA DE INTERNET. EVENTOS E CRONOMETRAGEM CONTINUAM DISPONÍVEIS.', 'error');
+        sec='menu';
+    }
     currentAdmSection = sec; localStorage.setItem(LAST_ADM_KEY, sec);
    if(!isSuperAdmin(loggedUser) && ['cats', 'events', 'users-edit', 'organizer', 'config-global', 'audit', 'x1-admin'].includes(sec)) { toast("ACESSO RESTRITO AO ADMINISTRADOR GERAL", "error"); sec = 'menu'; }
     document.querySelectorAll('.adm-section').forEach(el => el.style.display = 'none'); document.getElementById('adm-menu').style.display = 'none';
@@ -6005,6 +6281,7 @@ function filterPilots(ctx, force) {
 // FUNÇÃO PARA MUDAR A TEMPORADA
 // ==========================================
 window.changeSeason = function(newSeasonKey) {
+    if(typeof offlineDraftMode==='function' && offlineDraftMode()) return toast('MANTENHA A TEMPORADA ABERTA ATÉ A INTERNET VOLTAR.', 'error');
     const selected = /^year:(\d{4})$/.exec(String(newSeasonKey));
     if (selected) {
         const year = Number(selected[1]);
@@ -6676,6 +6953,16 @@ window.addEvent = function() {
     evtObj.startListPublishedAt = null;
 } 
     
+    if (typeof offlineDraftMode==='function' && offlineDraftMode()) {
+        const cover=document.getElementById('adm-evt-img')?.files?.length;
+        const gallery=document.getElementById('adm-evt-gallery')?.files?.length;
+        if(cover || gallery) {btn.innerText=originalText;return toast('AS FOTOS PRECISAM DE INTERNET. OS CAMPOS FORAM MANTIDOS.', 'error');}
+        const nextEvents=db.events.slice(), idx=nextEvents.findIndex(e=>String(e.id)===String(evtObj.id));
+        if(idx>=0) nextEvents[idx]={...nextEvents[idx],...evtObj}; else nextEvents.push(evtObj);
+        if(!queueScoringDraft('events',nextEvents)){btn.innerText=originalText;return;}
+        toast('EVENTO GUARDADO NESTE APARELHO. AGUARDANDO SINCRONIZAÇÃO.');
+        btn.disabled=false;btn.innerText='SALVAR EVENTO';renderAdmEvents();clearEventForm();renderContent('calendar');return;
+    }
     if (!database || !auth || !auth.currentUser || !navigator.onLine) {
         btn.innerText = originalText;
         return toast('ENTRE ONLINE PARA SALVAR. OS CAMPOS E A FOTO SELECIONADA FORAM MANTIDOS.', 'error');
@@ -6723,13 +7010,13 @@ window.addEvent = function() {
         const idx = nextEvents.findIndex(e => e.id == evtObj.id);
         if (idx > -1) nextEvents[idx] = evtObj;
         else nextEvents.push(evtObj);
-        await persistScoringModule('events', nextEvents);
+        const persisted = await persistScoringModule('events', nextEvents);
         db.events = nextEvents;
-        try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (_) {}
-        if (!isEdit && evtObj.status === 'OPEN') {
+        if(!persisted?.queued) {try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (_) {}}
+        if (!persisted?.queued && !isEdit && evtObj.status === 'OPEN') {
             dispararPushGeral('Nova Etapa no Ar! 🏁🏆', 'As inscrições para a etapa "' + evtObj.t + '" estão abertas. Garanta sua vaga!');
         }
-        toast(isEdit ? 'EVENTO ATUALIZADO!' : 'EVENTO SALVO!');
+        toast(persisted?.queued ? 'EVENTO GUARDADO NO APARELHO. AGUARDANDO CONFIRMAÇÃO.' : isEdit ? 'EVENTO ATUALIZADO!' : 'EVENTO SALVO!');
         btn.disabled = false;
         btn.innerText = 'SALVAR EVENTO';
         renderAdmEvents(); clearEventForm(); renderContent('calendar');
@@ -8102,6 +8389,12 @@ window.addResult = function() {
     const newTime = { evtId: evtId, cpf: cpf, name: name.toUpperCase(), city: city, cat: cat, val: val, status: 'OK', runType: runTypeManual, num: numPlaca };
     const existingIndex = editIdxInput !== "" ? parseInt(editIdxInput, 10) : db.tempos.findIndex(t => t && String(t.evtId) === String(evtId) && t.cpf === cpf && t.runType === runTypeManual && t.cat === cat );
     const performSave = async (idx) => { 
+        if (typeof offlineDraftMode==='function' && (offlineDraftMode() || (typeof offlineHasQueuedScoring==='function' && offlineHasQueuedScoring('tempos')))) {
+            const next=db.tempos.slice();if(idx>-1) next[idx]=newTime;else next.push(newTime);
+            if(!queueScoringDraft('tempos',next)) return;
+            toast('TEMPO GUARDADO NESTE APARELHO. AGUARDANDO SINCRONIZAÇÃO.');
+            clearResultFormUI();renderAdmResults();recalcRanking();if(document.getElementById('list-tempos')) renderContent('tempos');return;
+        }
         if(idx > -1) { db.tempos[idx] = newTime;
         } else { db.tempos.push(newTime); } 
         
@@ -8156,6 +8449,12 @@ window.addResultDNF = function() {
             const existingIndex = editIdxInput !== "" ? parseInt(editIdxInput, 10) : db.tempos.findIndex(t => t && String(t.evtId) === String(evtId) && t.cpf === cpf && t.runType === runTypeManual && t.cat === cat );
             
             const performSave = (idx) => { 
+                if (typeof offlineDraftMode==='function' && (offlineDraftMode() || (typeof offlineHasQueuedScoring==='function' && offlineHasQueuedScoring('tempos')))) {
+                    const next=db.tempos.slice();if(idx>-1) next[idx]=newTime;else next.push(newTime);
+                    if(!queueScoringDraft('tempos',next)) return;
+                    toast('DNF GUARDADO NO APARELHO. AGUARDANDO SINCRONIZAÇÃO.');
+                    clearResultFormUI();renderAdmResults();recalcRanking();if(document.getElementById('list-tempos')) renderContent('tempos');return;
+                }
                 if(idx > -1) { db.tempos[idx] = newTime; } 
                 else { db.tempos.push(newTime); } 
                 saveDB('tempos');
@@ -8503,7 +8802,13 @@ window.aplicarPenalidade = function(index) {
         let sec = parseInt(segundosInput, 10); if(isNaN(sec) || sec <= 0) return toast("VALOR INVÁLIDO", "error");
         let ms = tempoParaMilissegundos(tInfo.val); if(ms === Infinity) return toast("ERRO NO TEMPO", "error");
         ms += sec * 1000; let newMin = Math.floor(ms / 60000); let newSec = Math.floor((ms % 60000) / 1000); let newMs = ms % 1000; let newVal = `${newMin.toString().padStart(2,'0')}:${newSec.toString().padStart(2,'0')}.${newMs.toString().padStart(3,'0')}`;
-        db.tempos[index].val = newVal; db.tempos[index].penaltyStr = tInfo.penaltyStr ? `${tInfo.penaltyStr}, +${sec}s` : `+${sec}s`;
+        const penaltyStr = tInfo.penaltyStr ? `${tInfo.penaltyStr}, +${sec}s` : `+${sec}s`;
+        if (typeof offlineDraftMode==='function' && (offlineDraftMode() || (typeof offlineHasQueuedScoring==='function' && offlineHasQueuedScoring('tempos')))) {
+            const next=db.tempos.slice();next[index]={...tInfo,val:newVal,penaltyStr};
+            if(!queueScoringDraft('tempos',next)) return;
+            toast('PENALIDADE GUARDADA NO APARELHO. AGUARDANDO CONFIRMAÇÃO.');renderAdmResults();recalcRanking();refreshCurrentView();return;
+        }
+        db.tempos[index].val = newVal; db.tempos[index].penaltyStr = penaltyStr;
         saveDB('tempos'); window.logAction(`Aplicou penalidade de +${sec}s para ${tInfo.name} (Cat: ${tInfo.cat})`); toast(`PENALIDADE DE +${sec}s APLICADA!`, "success"); renderAdmResults(); recalcRanking(); refreshCurrentView();
     });
 };
@@ -10356,3 +10661,28 @@ window.enviarContraPropostaX1 = function() {
         window.enviarNotificacao(`Contra-proposta no X1! O valor mudou para R$ ${novoValor}. Aceita?`, 'USER', oldChallenger, db.x1_duels[idx].evtId);
     }
 };
+
+// Sensitive operations need a real online policy/connection. Do not let UI handlers
+// optimistically change payments, access, registration, credentials or destructive actions offline.
+for (const action of [
+    'salvarPlacaInscricao','confirmarDeletarLog','confirmarDeletarNotificacao','deletarNotificacao',
+    'gerarMinhaChaveRecuperacao','mudarSenhaPerfil','uploadSelfie','iniciarInscricao','redirectFromLockToExtra',
+    'confirmarInscricaoExtra','abrirModalPagamento','confirmarInscricaoPendente','enviarComprovanteWhatsApp',
+    'salvarPixX1','delUser','saveSuperEdit','gerarCodigoCadastroIncompleto','gerarSenhaTemporaria',
+    'toggleFiliacaoPE','toggleUserId','reCalcCat','applyCatOverride','toggleCategory','saveGlobalConfig',
+    'deleteGalleryImage','delEvent','demoteOrg','promoteToOrganizer','importarExcelTempos','deleteRes',
+    'syncLiveTimes','restoreBackup','processRestoreFile','isentarInscricao','aprovarInscricao',
+    'estornarInscricao','removerInscricao','alternarPublicacaoOrdemLargada','limparNotificacoesPremium',
+    'limparAuditoriaOrganizador','enviarDesafioX1','deletarX1Geral','confirmarEnvioTaxaX1','aprovarX1Admin',
+    'cancelarX1Admin','calcularVencedoresX1','aceitarX1','arregarX1','enviarContraPropostaX1'
+]) {
+    const handler=window[action];
+    if(typeof handler!=='function') continue;
+    window[action]=function(...args) {
+        if(loggedUser && !maintenanceOnlineReady()) {
+            toast('ESTA OPERAÇÃO PRECISA DE INTERNET. OS DADOS NÃO FORAM ENVIADOS.', 'error');
+            return false;
+        }
+        return handler.apply(this,args);
+    };
+}

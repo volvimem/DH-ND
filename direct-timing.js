@@ -153,11 +153,19 @@
     const categoryKey = value => simplify(value).replace(/\s*\((?:EXTRA|OFICIAL)\)$/, '');
     let session = null;
 
+    const offlineMode = () => typeof offlineDraftMode === 'function' && offlineDraftMode();
+    const confirmedTimes = () => typeof offlineConfirmedTimes === 'function' ? offlineConfirmedTimes() : db.tempos;
+    const queuedResult = record => typeof offlineQueuedResult === 'function' && offlineQueuedResult(record);
+    const queuedScoring = () => typeof offlineHasQueuedScoring === 'function' && offlineHasQueuedScoring('tempos');
+
     function viewerFor(account) {
-        if (!account?.uid || !loggedUser || !rosterReady()) return null;
+        if (!account?.uid || !loggedUser) return null;
         const cpf = cleanCPF(loggedUser.cpf);
         if (String(account.email || '').toLowerCase() !== cpf + '@dhpe.com.br') return null;
-        return selectAuthenticatedProfile(db.users, cpf, account.uid).user;
+        if (rosterReady()) return selectAuthenticatedProfile(db.users, cpf, account.uid).user;
+        if (!offlineMode() || typeof offlineTimingActor !== 'function') return null;
+        const viewer = offlineTimingActor();
+        return viewer?.uid === account.uid && cleanCPF(viewer.cpf) === cpf ? viewer : null;
     }
 
     function localEvent(context) {
@@ -203,9 +211,31 @@
         row.note.textContent = message;
     }
 
+    const draftRowKey = (context,key) => context.draftKey + ':' + encodeURIComponent(key);
+
     function loadDrafts(context) {
-        try { return new Map(Object.entries(JSON.parse(sessionStorage.getItem(context.draftKey) || '{}'))); }
-        catch (_) { return new Map(); }
+        const drafts = new Map();
+        // Migrate only drafts belonging to the same verified actor and race.
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (!key?.startsWith(context.draftKey + ':')) continue;
+                try {
+                    const draft = JSON.parse(localStorage.getItem(key));
+                    if (draft && typeof draft === 'object') drafts.set(decodeURIComponent(key.slice(context.draftKey.length + 1)), draft);
+                } catch (_) { context.storageWarning = true; }
+            }
+            const legacy = JSON.parse(sessionStorage.getItem(context.legacyDraftKey) || '{}');
+            let migrated = true;
+            for (const [key, draft] of Object.entries(legacy)) {
+                if (drafts.has(key)) continue;
+                drafts.set(key,draft);
+                try { localStorage.setItem(draftRowKey(context,key), JSON.stringify(draft)); }
+                catch (_) { migrated = false; context.storageWarning = true; }
+            }
+            if (migrated) sessionStorage.removeItem(context.legacyDraftKey);
+        } catch (_) { context.storageWarning = true; }
+        return drafts;
     }
 
     function restoreClock(stored, side) {
@@ -217,12 +247,24 @@
     }
 
     function syncDraft(context, row) {
-        if (row.saved || (!row.startTime && !row.finishTime && !row.dnf)) context.drafts.delete(row.key);
-        else context.drafts.set(row.key, {start:row.startTime, finish:row.finishTime, ...(row.dnf && {dnf:true})});
+        const startInput = row.start?.value || '', finishInput = row.finish?.value || '';
+        const key=draftRowKey(context,row.key);
+        const draft = row.saved || (!startInput && !finishInput && !row.startTime && !row.finishTime && !row.dnf)
+            ? null : {start:row.startTime || null, finish:row.finishTime || null, startInput, finishInput, ...(row.dnf && {dnf:true})};
+        if (draft) context.drafts.set(row.key,draft); else context.drafts.delete(row.key);
         try {
-            if (context.drafts.size) sessionStorage.setItem(context.draftKey, JSON.stringify(Object.fromEntries(context.drafts)));
-            else sessionStorage.removeItem(context.draftKey);
-        } catch (_) {}
+            if (draft) {
+                const encoded=JSON.stringify(draft);
+                localStorage.setItem(key,encoded);
+                if (localStorage.getItem(key)!==encoded) throw new Error('Rascunho não persistido');
+            } else localStorage.removeItem(key);
+            return true;
+        } catch (_) {
+            context.storageWarning = true;
+            if (row.note) setRowState(row,'Não foi possível guardar o rascunho neste aparelho. Não feche a tela.');
+            status('Não foi possível guardar o rascunho neste aparelho. Confira o armazenamento antes de fechar.', 'pending');
+            return false;
+        }
     }
 
     function cell(title, contents) {
@@ -258,19 +300,46 @@
         context.rows.delete(row.key);
     }
 
-    function preview(context, row) {
-        if (row.saved || row.pending) return;
-        if (row.dnf) {
-            row.dnf = false;
-            syncDraft(context, row);
-        }
+    function markQueued(row, value) {
+        row.queued = true;
+        if (value) row.output.textContent = value;
+        row.start.readOnly = true;
+        row.finish.readOnly = true;
+        row.dnfButton.disabled = true;
+        row.retry.hidden = true;
+        setRowState(row, 'Guardado neste aparelho · pendente de sincronização');
+    }
+
+    function queueResult(context, row, record) {
+        if (!permitted(context) || typeof queueScoringDraft !== 'function') return false;
+        if (queuedResult(record)) {markQueued(row,record.val); return true;}
+        const next = policy.appendResult(db.tempos,record);
+        if (!next) return false;
+        // Protect the locally recorded clocks before any interruption. The journal
+        // separately persists the complete record and is the deciding durability check.
+        syncDraft(context,row);
+        try {
+            if (queueScoringDraft('tempos',next)!==true) return false;
+            markQueued(row,record.val);
+            filterRows();
+            status('Resultado guardado no aparelho. Será enviado após a conexão ser confirmada.', 'pending');
+            return true;
+        } catch (_) { return false; }
+    }
+
+    function preview(context, row, field) {
+        if (row.saved || row.pending || row.queued) return;
+        if (row.dnf) row.dnf = false;
+        const key = field === row.start ? 'startTime' : 'finishTime';
+        if (row[key]?.text !== field.value) row[key] = null;
         row.output.textContent = '—';
         row.retry.hidden = true;
         setRowState(row, '');
+        syncDraft(context,row);
     }
 
     async function publish(context, row) {
-        if (session !== context || row.saved || row.pending) return;
+        if (session !== context || row.saved || row.pending || row.queued) return;
         if (!row.dnf && (!row.startTime || !row.finishTime)) return;
         const calculation = row.dnf
             ? {val:'DNF', ...(row.startTime && {startClock:row.startTime.text})}
@@ -280,12 +349,16 @@
             return;
         }
         const athlete = athletesFor(context).get(row.key);
-        if (!database || !permitted(context) || !athlete || persistScoringModule.pendingWrites?.has(context.root + '/tempos')) {
+        if (!permitted(context) || !athlete) {
             row.retry.hidden = false;
             setRowState(row, 'Aguarde a sincronização e tente novamente.');
             return;
         }
-        const existing = policy.findResult(db.tempos, athlete);
+        if (queuedResult(athlete)) {
+            markQueued(row,policy.findResult(db.tempos,athlete)?.val || calculation.val);
+            return;
+        }
+        const existing = policy.findResult(confirmedTimes(), athlete);
         if (existing) {
             markPublished(context, row, existing);
             filterRows();
@@ -296,23 +369,37 @@
         if (calculation.startClock) row.start.value = calculation.startClock;
         if (calculation.finishClock) row.finish.value = calculation.finishClock;
         row.output.textContent = calculation.val;
+        const generated = !row.dnf && (row.startTime.generated || row.finishTime.generated);
+        const record = {...athlete, ...calculation, status:row.dnf ? 'DNF' : 'OK', ...(generated && {generatedMilliseconds:true})};
+        if (offlineMode() || queuedScoring()) {
+            if (!queueResult(context,row,record)) {
+                row.retry.hidden = false;
+                setRowState(row, 'Não foi possível guardar o resultado. Não feche a tela; tente novamente.');
+            }
+            return;
+        }
+        if (!database || persistScoringModule.pendingWrites?.has(context.root + '/tempos')) {
+            row.retry.hidden = false;
+            setRowState(row, 'Aguarde a sincronização e tente novamente.');
+            return;
+        }
         row.start.readOnly = true;
         row.finish.readOnly = true;
         row.dnfButton.disabled = true;
         row.pending = true;
         row.retry.hidden = true;
         setRowState(row, 'Enviando…');
-        const generated = !row.dnf && (row.startTime.generated || row.finishTime.generated);
-        const record = {...athlete, ...calculation, status:row.dnf ? 'DNF' : 'OK', ...(generated && {generatedMilliseconds:true})};
-
         try {
             const ref = database.ref(context.root + '/tempos');
             const transaction = ref.transaction(current => {
-                if (!permitted(context) || !athletesFor(context).has(row.key)) return undefined;
+                // Cached privileges can create local drafts, never authorize an
+                // actual database transaction after the connection was lost.
+                if (offlineMode() || !rosterReady() || !permitted(context) || !athletesFor(context).has(row.key)) return undefined;
                 return policy.appendResult(current, record);
             }, undefined, false);
             const result = await awaitWithTimeout(transaction, 15000, 'timing/pending', 'Confirmação pendente');
             if (session !== context) return;
+            if (!result.committed && offlineMode() && queueResult(context,row,record)) return;
             const confirmed = result.committed ? record : policy.findResult(result.snapshot?.val(), athlete);
             if (confirmed) {
                 markPublished(context, row, confirmed);
@@ -321,18 +408,20 @@
                 status(result.committed
                     ? `${athlete.name}: ${timeLabel} publicado${confirmed.generatedMilliseconds ? ' · milésimos gerados' : ''}.`
                     : `${athlete.name} já tem resultado publicado: ${timeLabel}.`, 'success');
-            } else {
+            } else if (!(offlineMode() && queueResult(context,row,record))) {
                 setRowState(row, 'O resultado não foi confirmado. Confira a etapa e tente novamente.');
             }
         } catch (error) {
             if (session === context && !row.saved) {
-                setRowState(row, error?.code === 'timing/pending'
-                    ? 'A confirmação demorou. Confira o resultado antes de reenviar.'
-                    : 'Falha ao publicar. Confira a conexão e tente novamente.');
+                if (!(offlineMode() && queueResult(context,row,record))) {
+                    setRowState(row, error?.code === 'timing/pending'
+                        ? 'A confirmação demorou. Confira o resultado antes de reenviar.'
+                        : 'Falha ao publicar. Confira a conexão e tente novamente.');
+                }
             }
         } finally {
             row.pending = false;
-            if (session === context && !row.saved) {
+            if (session === context && !row.saved && !row.queued) {
                 row.start.readOnly = false;
                 row.finish.readOnly = false;
                 row.dnfButton.disabled = false;
@@ -370,8 +459,10 @@
         row.startTime = restoreClock(draft?.start, 'start');
         row.finishTime = restoreClock(draft?.finish, 'finish');
         row.dnf = draft?.dnf === true;
-        start.value = row.startTime?.text || '';
-        finish.value = row.finishTime?.text || '';
+        start.value = typeof draft?.startInput === 'string' ? draft.startInput.slice(0,12) : row.startTime?.text || '';
+        finish.value = typeof draft?.finishInput === 'string' ? draft.finishInput.slice(0,12) : row.finishTime?.text || '';
+        if (row.startTime?.text !== start.value) row.startTime = null;
+        if (row.finishTime?.text !== finish.value) row.finishTime = null;
         if (row.dnf) {
             output.textContent = 'DNF';
             retry.hidden = false;
@@ -384,7 +475,7 @@
             const key = isStart ? 'startTime' : 'finishTime';
             const otherKey = isStart ? 'finishTime' : 'startTime';
             const commit = () => {
-                if (row.saved || row.pending) return;
+                if (row.saved || row.pending || row.queued) return;
                 const clock = policy.completeClock(field.value, isStart ? 'start' : 'finish', row[key], row[otherKey]);
                 row[key] = clock;
                 if (clock) field.value = clock.text;
@@ -393,7 +484,7 @@
                 if (!row.dnf) void publish(context, row);
                 if (!clock && field.value.trim()) setRowState(row, 'Digite o horário completo.');
             };
-            field.addEventListener('input', () => preview(context, row));
+            field.addEventListener('input', () => preview(context, row, field));
             field.addEventListener('change', commit);
             field.addEventListener('keydown', event => {
                 if (event.key === 'Tab') commit();
@@ -407,7 +498,7 @@
         }
         retry.addEventListener('click', () => void publish(context, row));
         dnfButton.addEventListener('click', () => {
-            if (session !== context || row.saved || row.pending) return;
+            if (session !== context || row.saved || row.pending || row.queued) return;
             row.startTime = policy.completeClock(start.value, 'start', row.startTime, row.finishTime) || row.startTime;
             if (row.startTime) start.value = row.startTime.text;
             row.dnf = true;
@@ -426,13 +517,13 @@
         if (!session) return;
         const query = simplify(search.value);
         const focused = document.activeElement;
-        const inProgress = [...session.rows.values()].filter(row => row.startTime)
-            .sort((a, b) => a.startTime.ms - b.startTime.ms);
+        const inProgress = [...session.rows.values()].filter(row => row.startTime || row.queued)
+            .sort((a, b) => (a.startTime?.ms ?? Infinity) - (b.startTime?.ms ?? Infinity));
         const waiting = [];
         for (const row of session.rows.values()) {
-            row.tr.dataset.inProgress = String(!!row.startTime);
-            row.tr.hidden = !row.startTime && (!row.query.includes(query) || (category.value && row.category !== category.value));
-            if (!row.startTime) waiting.push(row);
+            row.tr.dataset.inProgress = String(!!(row.startTime || row.queued));
+            row.tr.hidden = !row.startTime && !row.queued && (!row.query.includes(query) || (category.value && row.category !== category.value));
+            if (!row.startTime && !row.queued) waiting.push(row);
         }
         const {compareStartOrder, compareQualifyStart} = window.DHNDCategories;
         const qualify = session.qualifyResultFor;
@@ -482,7 +573,7 @@
     function refresh() {
         const context = session;
         if (!context || !dialog.open) return;
-        if (!rosterReady()) {
+        if (!rosterReady() && !offlineMode()) {
             status('Aguardando atualização dos cadastros…', 'pending');
             return;
         }
@@ -502,11 +593,12 @@
                 context.rows.delete(key);
             }
         }
-        const resultFor = policy.indexResults(db.tempos);
+        const resultFor = policy.indexResults(confirmedTimes());
         for (const [key, athlete] of athletes) {
             let row = context.rows.get(key);
             const result = resultFor(athlete) || context.confirmed.get(key);
-            if (result) {
+            const queued = queuedResult(athlete);
+            if (result && !queued) {
                 if (row) markPublished(context, row, result);
                 else if (context.drafts.has(key)) syncDraft(context, {key, saved:result});
                 continue;
@@ -516,9 +608,26 @@
                 context.rows.set(key, row);
                 rows.append(row.tr);
             }
+            if (queued) {
+                // The server may already have a different result (conflict). Show
+                // the saved local draft, not the newer server time as if it were ours.
+                const draftValue = row.dnf ? 'DNF' : row.startTime && row.finishTime
+                    ? policy.calculate(row.startTime.text,row.finishTime.text)?.val : undefined;
+                markQueued(row,draftValue || (!result ? policy.findResult(db.tempos,athlete)?.val : undefined));
+            }
+            else if (row.queued) {
+                row.queued = false;
+                row.start.readOnly = false;
+                row.finish.readOnly = false;
+                row.dnfButton.disabled = false;
+                row.retry.hidden = false;
+            }
         }
         filterRows();
-        if (element('status').dataset.state === 'pending') status('');
+        if (context.storageWarning) status('Confira o armazenamento local antes de fechar. Há rascunhos cuja gravação não foi confirmada.', 'pending');
+        else if ([...context.rows.values()].some(row=>row.queued)) status('Há resultados guardados e pendentes de sincronização.', 'pending');
+        else if (offlineMode()) status('Sem conexão: lançamentos serão guardados neste aparelho.', 'pending');
+        else if (element('status').dataset.state === 'pending') status('');
     }
 
     function open() {
@@ -528,9 +637,11 @@
         if (!eventId || !policy.runs[runType] || !localEvent(context)) return toast('SELECIONE O EVENTO E O TIPO DE VOLTA.', 'error');
         if (DB_KEY.includes('archive')) return toast('O HISTÓRICO É SOMENTE PARA CONSULTA.', 'error');
         if (!context.uid) return toast('ENTRE NOVAMENTE COM SUA CONTA PARA CRONOMETRAR.', 'error');
-        if (!rosterReady()) return toast('AGUARDE A ATUALIZAÇÃO DOS CADASTROS PARA CRONOMETRAR.', 'info');
+        if (!rosterReady() && !offlineMode()) return toast('AGUARDE A ATUALIZAÇÃO DOS CADASTROS PARA CRONOMETRAR.', 'info');
         if (!permitted(context)) return toast('SEM PERMISSÃO PARA CRONOMETRAR ESTA ETAPA.', 'error');
-        context.draftKey = ['dhnd-timing-draft', context.root, context.eventId, context.runType, context.uid].join(':');
+        const project = typeof firebaseConfig !== 'undefined' ? firebaseConfig.projectId : 'local';
+        context.legacyDraftKey = ['dhnd-timing-draft', context.root, context.eventId, context.runType, context.uid].join(':');
+        context.draftKey = ['dhnd-timing-draft-v2', project, context.root, context.eventId, context.runType, context.uid].map(encodeURIComponent).join(':');
         context.drafts = loadDrafts(context);
         context.confirmed = new Map();
         session = context;

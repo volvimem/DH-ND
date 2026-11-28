@@ -12,8 +12,12 @@
         const baseURL = String(options.databaseURL || '').replace(/\/+$/, '');
         if (!database || !auth || !baseURL) throw new Error('Configuração de manutenção incompleta.');
         const identity = typeof options.identity === 'function' ? options.identity : () => null;
-        const state = {ready:false, enabled:false, allowed:false, admin:false, loginRequested:false, message:CHECKING};
+        // Only the open application may supply the identity of a verified login.
+        // This is deliberately not read from a persisted permission or policy cache.
+        const offlineIdentity = typeof options.offlineIdentity === 'function' ? options.offlineIdentity : () => null;
+        const state = {ready:false, enabled:false, allowed:false, admin:false, offline:false, onlineReady:false, loginRequested:false, message:CHECKING};
         let authReady = false, sdkConnected = false, epoch = 0, scheduled = null, lastIdentity = '', verifiedIdentity = '', publicHint;
+        let offlineGrant = '';
         let pendingSave = null, errorVisible = false;
         let lastGrantedIdentity = '', resumeIdentity = '', resumeTimer = null;
         let waitingIdentity = '', connectionTimer = null, connectionExpired = false;
@@ -30,6 +34,19 @@
             return {user, uid, email, cpf, profileUID,
                 key:JSON.stringify([uid, email, cpf, profileUID]),
                 matches:!!uid && /^\d{11}$/.test(cpf) && email === cpf + '@dhpe.com.br' && (!profileUID || profileUID === uid)};
+        }
+        function matchesOpenSession(actor = capture()) {
+            const verified = offlineIdentity();
+            return actor.matches && !!verified && verified.uid === actor.uid && cleanCPF(verified.cpf) === actor.cpf;
+        }
+        function hasOfflineGrant(actor = capture()) {
+            return !!offlineGrant && offlineGrant === actor.key && matchesOpenSession(actor);
+        }
+        function rememberOpenSession(actor = capture()) {
+            if (!state.ready || !state.allowed || state.enabled || state.offline || !state.onlineReady ||
+                global.navigator?.onLine === false || !matchesOpenSession(actor)) return false;
+            offlineGrant = actor.key;
+            return true;
         }
         function current(actor, version) {
             if (capture().key !== actor.key || (version !== undefined && version !== epoch)) {
@@ -51,14 +68,17 @@
                 current(actor, version);
             }
             const url = baseURL + path + '.json' + (token ? '?auth=' + encodeURIComponent(token) : '');
-            const operation = Promise.resolve().then(() => global.fetch(url, {method:'GET', cache:'no-store', referrerPolicy:'no-referrer'})).then(async response => {
+            const operation = Promise.resolve().then(() => global.fetch(url, {method:'GET', cache:'no-store', referrerPolicy:'no-referrer'})).catch(() => {
+                throw failure('maintenance/network', UNAVAILABLE);
+            }).then(async response => {
                 if (denialIsFalse && (response.status === 401 || response.status === 403)) return false;
                 if (!response.ok) throw failure('maintenance/read', UNAVAILABLE);
-                return response.json();
+                try { return await response.json(); }
+                catch (_) { throw failure('maintenance/policy', UNAVAILABLE); }
             });
             let value;
             try {value = await bounded(operation, 12000, 'maintenance/timeout', UNAVAILABLE);}
-            catch (error) {throw failure(error.code === 'maintenance/timeout' ? error.code : 'maintenance/read', UNAVAILABLE);}
+            catch (error) {throw failure(['maintenance/timeout','maintenance/network','maintenance/policy'].includes(error.code) ? error.code : 'maintenance/read', UNAVAILABLE);}
             if (actor) current(actor, version);
             return value;
         }
@@ -136,7 +156,22 @@
         }
         function pending() {
             errorVisible = false;
-            publish({ready:false, allowed:false, admin:false, message:CHECKING});
+            publish({ready:false, allowed:false, admin:false, offline:false, onlineReady:false, message:CHECKING});
+        }
+        function unavailable({network = false} = {}) {
+            waitForConnection('');
+            // A failed network check is not evidence of active maintenance; retain
+            // local data only in the identical, already-open and verified tab.
+            if (network && !state.enabled && hasOfflineGrant()) {
+                errorVisible = false;
+                publish({ready:true, allowed:true, enabled:false, admin:false, offline:true, onlineReady:false,
+                    waitingForConnection:false, message:UNAVAILABLE});
+                return;
+            }
+            offlineGrant = '';
+            errorVisible = true;
+            publish({ready:false, allowed:false, admin:false, offline:network, onlineReady:false,
+                waitingForConnection:false, message:UNAVAILABLE});
         }
         function waitForConnection(key) {
             if (key === waitingIdentity) return;
@@ -175,6 +210,11 @@
                 current(actor, version);
                 const policy = publicPolicy(raw);
                 publicHint = JSON.stringify(raw);
+                if (policy.enabled) {
+                    offlineGrant = '';
+                    // A confirmed active policy immediately ends offline continuation.
+                    if (state.offline) publish({ready:false,enabled:true,allowed:false,admin:false,offline:false,onlineReady:false,message:CHECKING});
+                }
                 if (!authReady) {publish({enabled:policy.enabled}); return;}
                 let admin = false, allowed = !policy.enabled, ownAllowed;
                 // A sessão retomada precisa de nova confirmação do servidor. Nenhum acesso é copiado do cache.
@@ -203,18 +243,25 @@
                 errorVisible = false;
                 const waitingForConnection = policy.enabled && actor.matches && !sdkConnected && !verifiedResume();
                 waitForConnection(waitingForConnection ? actor.key : '');
-                publish({ready:true, enabled:policy.enabled, allowed, admin, message:policy.message, waitingForConnection,
+                const offline = !policy.enabled && !sdkConnected && hasOfflineGrant(actor);
+                publish({ready:true, enabled:policy.enabled, allowed, admin, offline, onlineReady:sdkConnected && global.navigator?.onLine !== false,
+                    message:policy.message, waitingForConnection,
                     loginRequested:allowed ? false : state.loginRequested});
+                if (!policy.enabled) rememberOpenSession(actor);
             } catch (error) {
                 if (error.code === 'maintenance/stale') return;
                 if (version !== epoch) return;
-                waitForConnection('');
-                errorVisible = true;
-                publish({ready:false, allowed:false, admin:false, message:UNAVAILABLE});
+                unavailable({network:['maintenance/offline','maintenance/network','maintenance/timeout'].includes(error.code)});
             }
         }
         function schedule(invalidate) {
+            if (global.navigator?.onLine === false) {
+                epoch++;
+                unavailable({network:true});
+                return Promise.resolve();
+            }
             if (state.enabled && capture().key !== lastIdentity) invalidate = true;
+            if (state.onlineReady && capture().key !== verifiedIdentity) publish({onlineReady:false});
             if (invalidate) {epoch++; pending();}
             if (scheduled) return scheduled;
             scheduled = Promise.resolve().then(() => {
@@ -230,14 +277,35 @@
             waitForConnection('');
             lastGrantedIdentity = '';
             resumeIdentity = '';
+            offlineGrant = '';
             epoch++;
-            publish({allowed:false, admin:false, loginRequested:true});
+            publish({allowed:false, admin:false, offline:false, onlineReady:false, loginRequested:true});
             if (callHandler !== false && typeof options.onLogin === 'function') options.onLogin();
         }
         function guard() {
+            if (global.navigator?.onLine === false && state.allowed && !state.offline) {
+                epoch++;
+                unavailable({network:true});
+            }
             if (!state.ready || !state.allowed) return false;
+            if (state.offline) {
+                if (state.enabled || !hasOfflineGrant()) {
+                    epoch++;
+                    unavailable({network:true});
+                    return false;
+                }
+                return true;
+            }
             if (state.enabled && capture().key !== verifiedIdentity) {schedule(true); return false;}
             return true;
+        }
+        function guardOnline() {
+            return guard() && !state.offline && state.onlineReady && sdkConnected &&
+                global.navigator?.onLine !== false && capture().key === verifiedIdentity;
+        }
+        function policyConnectionReady() {
+            return state.ready && !state.offline && state.onlineReady && sdkConnected &&
+                global.navigator?.onLine !== false && capture().key === verifiedIdentity;
         }
         async function getPolicy() {
             const actor = capture();
@@ -248,6 +316,7 @@
         async function savePolicy(policy) {
             const actor = capture();
             if (!actor.user || !actor.uid) throw failure('maintenance/auth', 'Entre novamente para salvar.');
+            if (!policyConnectionReady()) throw failure('maintenance/offline', 'Conecte-se e aguarde a confirmação do servidor para alterar a manutenção.');
             const publicInput = policy && (policy.public || policy);
             if (!publicInput || typeof publicInput.enabled !== 'boolean') throw failure('maintenance/policy', 'Informe se a manutenção está ativada.');
             const nextMessage = String(publicInput.message || DEFAULT_MESSAGE).trim() || DEFAULT_MESSAGE;
@@ -263,7 +332,11 @@
             if (pendingSave && (pendingSave.uid !== actor.uid || pendingSave.signature !== signature)) throw failure('maintenance/pending', 'Uma configuração anterior ainda aguarda confirmação.');
             if (!pendingSave) {
                 const write = {uid:actor.uid, signature, payload:next};
-                write.promise = Promise.resolve().then(() => {current(actor); return database.ref(ROOT).set(next);});
+                write.promise = Promise.resolve().then(() => {
+                    current(actor);
+                    if (!policyConnectionReady()) throw failure('maintenance/offline', 'Conecte-se e aguarde a confirmação do servidor para alterar a manutenção.');
+                    return database.ref(ROOT).set(next);
+                });
                 pendingSave = write;
                 const release = () => {if (pendingSave === write) pendingSave = null;};
                 write.promise.then(release, release);
@@ -295,37 +368,52 @@
         render();
         auth.onAuthStateChanged(() => {
             authReady = true;
+            epoch++;
             if (capture().key !== lastGrantedIdentity) { lastGrantedIdentity = ''; resumeIdentity = ''; }
+            if (offlineGrant && !hasOfflineGrant()) offlineGrant = '';
+            if (state.offline && !hasOfflineGrant()) unavailable({network:true});
+            if (state.onlineReady) publish({onlineReady:false});
             schedule(false);
         }, () => {
             authReady = false;
             waitForConnection('');
             lastGrantedIdentity = '';
             resumeIdentity = '';
+            offlineGrant = '';
             epoch++;
             errorVisible = true;
-            publish({ready:false, allowed:false, admin:false, message:UNAVAILABLE});
+            publish({ready:false, allowed:false, admin:false, offline:false, onlineReady:false, message:UNAVAILABLE});
         });
         const publicRef = database.ref(ROOT + '/public');
         publicRef.on('value', snapshot => {
             const hint = JSON.stringify(snapshot.val());
             if (publicHint === undefined) {publicHint = hint; return;}
-            if (hint !== publicHint) {publicHint = hint; schedule(true);}
-        }, () => schedule(true));
+            if (hint !== publicHint) {publicHint = hint; offlineGrant = ''; schedule(true);}
+        }, () => schedule(state.enabled || !hasOfflineGrant()));
         database.ref('.info/connected').on('value', snapshot => {
             const wasConnected = sdkConnected;
             sdkConnected = snapshot.val() === true;
+            if (wasConnected !== sdkConnected) epoch++;
             if (sdkConnected) {
                 waitForConnection('');
                 resumeIdentity = '';
+                if (!wasConnected) publish({onlineReady:false});
                 schedule(false);
-            } else if (wasConnected && state.enabled) {
-                resumeIdentity = resumeTimer !== null && capture().key === lastGrantedIdentity ? lastGrantedIdentity : "";
-                schedule(true);
+            } else if (wasConnected) {
+                if (state.enabled) {
+                    resumeIdentity = resumeTimer !== null && capture().key === lastGrantedIdentity ? lastGrantedIdentity : "";
+                    schedule(true);
+                } else {
+                    if (hasOfflineGrant()) unavailable({network:true});
+                    else publish({onlineReady:false});
+                }
             }
         }, () => {
             sdkConnected = false;
+            epoch++;
             if (state.enabled) schedule(true);
+            else if (hasOfflineGrant()) unavailable({network:true});
+            else publish({onlineReady:false});
         });
         global.setInterval(() => schedule(false), 20000);
         global.document?.addEventListener?.("visibilitychange", () => {
@@ -342,15 +430,14 @@
                 if (resumeTimer !== null) global.clearTimeout(resumeTimer);
                 resumeTimer = null;
                 epoch++;
-                errorVisible = true;
-                publish({ready:false, allowed:false, admin:false, message:UNAVAILABLE});
+                unavailable({network:true});
             });
             global.addEventListener('online', resumeAccess);
             global.addEventListener('pageshow', event => { if (event.persisted) resumeAccess(); });
             global.addEventListener('focus', () => { if (!state.allowed || !sdkConnected) resumeAccess(); });
         }
         schedule(false);
-        return {state, guard, refreshIdentity, beginLogin, getPolicy, savePolicy};
+        return {state, guard, guardOnline, confirmOpenSession:rememberOpenSession, refreshIdentity, beginLogin, getPolicy, savePolicy};
     }
     global.DHNDMaintenance = {create};
 })(window);
