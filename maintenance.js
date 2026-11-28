@@ -90,6 +90,10 @@
             return {enabled:value.enabled, message:typeof value.message === 'string' && value.message.trim() ? value.message : DEFAULT_MESSAGE,
                 updatedAt:value.updatedAt === undefined ? null : value.updatedAt};
         }
+        function policySignature(value) {
+            try { const policy=publicPolicy(value); return JSON.stringify([policy.enabled,policy.message,policy.updatedAt]); }
+            catch (_) { return JSON.stringify(value); }
+        }
         function rootPolicy(value) {
             if (value !== null && (!value || typeof value !== 'object' || Array.isArray(value))) {
                 throw failure('maintenance/policy', 'Configuração de manutenção inválida.');
@@ -209,7 +213,7 @@
                 const raw = await read(ROOT + '/public');
                 current(actor, version);
                 const policy = publicPolicy(raw);
-                publicHint = JSON.stringify(raw);
+                publicHint = policySignature(raw);
                 if (policy.enabled) {
                     offlineGrant = '';
                     // A confirmed active policy immediately ends offline continuation.
@@ -386,7 +390,7 @@
         });
         const publicRef = database.ref(ROOT + '/public');
         publicRef.on('value', snapshot => {
-            const hint = JSON.stringify(snapshot.val());
+            const hint = policySignature(snapshot.val());
             if (publicHint === undefined) {publicHint = hint; return;}
             if (hint !== publicHint) {publicHint = hint; offlineGrant = ''; schedule(true);}
         }, () => schedule(state.enabled || !hasOfflineGrant()));
@@ -437,7 +441,7 @@
             global.addEventListener('focus', () => { if (!state.allowed || !sdkConnected) resumeAccess(); });
         }
         schedule(false);
-        return {state, guard, guardOnline, confirmOpenSession:rememberOpenSession, refreshIdentity, beginLogin, getPolicy, savePolicy};
+        return {state, guard, guardOnline, confirmOpenSession:rememberOpenSession, offlineAvailable:()=>hasOfflineGrant(), refreshIdentity, beginLogin, getPolicy, savePolicy};
     }
     global.DHNDMaintenance = {create};
 })(window);

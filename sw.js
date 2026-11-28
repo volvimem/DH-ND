@@ -1,7 +1,7 @@
 'use strict';
 
 // Static app shell only. Auth, Firebase data, functions, and private media stay on the network.
-const VERSION = 'dhnd-offline-shell-20261128-v187';
+const VERSION = 'dhnd-offline-identity-20261128-v188';
 const APP_SCOPE = new URL(self.registration.scope);
 const SCOPE = APP_SCOPE.href;
 const CACHE_SCOPE = 'dhnd-public:' + SCOPE + ':';
@@ -10,10 +10,10 @@ const RUNTIME_CACHE = CACHE_SCOPE + 'runtime:' + VERSION;
 const localURL = path => new URL(path, SCOPE).href;
 
 const ESSENTIAL_LOCAL = [
-  './index.html', './script.js?v=187',
+  './index.html', './script.js?v=188',
   './offline-journal.js?v=1',
   './ranking-policy.js?v=5', './season-policy.js?v=1',
-  './maintenance.js?v=6', './maintenance-admin.js?v=1', './roster-policy.js?v=1',
+  './maintenance.js?v=7', './maintenance-admin.js?v=1', './roster-policy.js?v=1',
   './direct-timing.js?v=6', './direct-timing.css?v=5',
   './style.css?v=166',
   './logo-login.png?v=1',
@@ -112,8 +112,8 @@ async function fetchAndSave(cache, url) {
   if (!isPublicResponse(response)) throw new Error('Recurso obrigatório indisponível: ' + url);
   if (url === localURL('./index.html')) {
     const html = await response.clone().text();
-    if (!['script.js?v=187', 'maintenance.js?v=6', 'offline-journal.js?v=1', 'direct-timing.js?v=6']
-        .every(ref => html.includes(ref))) {
+    if (!['script.js?v=188', 'maintenance.js?v=7', 'offline-journal.js?v=1', 'direct-timing.js?v=6']
+        .every(ref => html.includes('src="' + ref + '"') || html.includes("src='" + ref + "'"))) {
       throw new Error('O HTML ainda não está na mesma versão do pacote offline.');
     }
   }
@@ -185,7 +185,7 @@ async function navigationFirst(request) {
   if (self.navigator?.onLine !== false) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
-    try { return await fetch(request, { signal: controller.signal }); }
+    try { return await fetch(request, { signal: controller.signal, cache: 'no-store' }); }
     catch (_) { /* real network failure, timeout, or loss of connectivity */ }
     finally { clearTimeout(timeout); }
   }

@@ -64,19 +64,11 @@ function mainMaintenanceChanged(state) {
     if (maintenanceDomReady && state.ready && !state.waitingForConnection && maintenanceSavedSession) {
         const saved = maintenanceSavedSession;
         maintenanceSavedSession = null;
-        if (!state.enabled) {
-            const account = auth?.currentUser;
-            const email = cleanCPF(saved.user.cpf) + '@dhpe.com.br';
-            const mismatched = account && (String(account.email || '').toLowerCase() !== email ||
-                (saved.user.uid && saved.user.uid !== account.uid));
-            if (mismatched) {
-                try { localStorage.removeItem(SESS_KEY); } catch (_) {}
-                try { sessionStorage.removeItem(SESS_KEY); } catch (_) {}
-            } else {
-                loggedUser = saved.user;
-            }
-        }
-        else if (state.allowed && auth?.currentUser && String(auth.currentUser.email || '').toLowerCase() === cleanCPF(saved.user.cpf) + '@dhpe.com.br') {
+        const account = auth?.currentUser;
+        const email = cleanCPF(saved.user.cpf) + '@dhpe.com.br';
+        const matchingAccount = !!account?.uid && String(account.email || '').toLowerCase() === email &&
+            (!saved.user.uid || saved.user.uid === account.uid);
+        if (state.allowed && matchingAccount) {
             maintenanceRestoringUser = saved.user;
             document.documentElement.setAttribute('data-dhnd-restoring', 'true');
             void finishLogin(cleanCPF(saved.user.cpf), saved.remember, true).catch(() => false).finally(() => {
@@ -87,6 +79,9 @@ function mainMaintenanceChanged(state) {
                     mostrarLoginInicial();
                 }
             });
+        } else if (!matchingAccount) {
+            try { localStorage.removeItem(SESS_KEY); } catch (_) {}
+            try { sessionStorage.removeItem(SESS_KEY); } catch (_) {}
         }
     }
     if (!state.allowed) {
@@ -111,7 +106,7 @@ function mainMaintenanceChanged(state) {
     if (loggedUser && !maintenanceAppOpened) initApp(true);
     else if (!loggedUser && !maintenanceRestoringUser) mostrarLoginInicial();
     if (state.onlineReady && loggedUser && typeof flushOfflineJournal === 'function') {
-        if (rosterReady()) void flushOfflineJournal();
+        if (rosterReady() && verifiedOfflineIdentity()) void flushOfflineJournal();
         else if (rosterConnected) void confirmRosterFromFirebase();
     }
 }
@@ -648,15 +643,7 @@ const showLoginAfterLogout = loadStartupSession();
 window.dhndMaintenance = window.DHNDMaintenance.create({
     database, auth, databaseURL: firebaseConfig.databaseURL,
     identity: () => loggedUser || maintenanceRestoringUser || maintenanceSavedSession?.user,
-    offlineIdentity: () => {
-        if (!maintenanceAppOpened || !loggedUser) return null;
-        const a = auth?.currentUser;
-        const cpf = cleanCPF(loggedUser.cpf);
-        if (!a?.uid || loggedUser.uid !== a.uid || a.email?.toLowerCase() !== cpf + '@dhpe.com.br' ||
-            typeof offlineAuthorityUid === 'undefined' || offlineAuthorityUid !== a.uid) return null;
-        return typeof verifiedLoginIdentity !== 'undefined' && verifiedLoginIdentity?.uid === a.uid && verifiedLoginIdentity.cpf === cpf
-            ? {uid:a.uid, cpf} : null;
-    },
+    offlineIdentity: () => typeof verifiedOfflineIdentity === 'function' ? verifiedOfflineIdentity() : null,
     onChange: state => { void Promise.resolve().then(() => mainMaintenanceChanged(window.dhndMaintenance.state || state)); },
     onLogin: () => mostrarLoginInicial(),
     onLogout: () => window.fazerLogout()
@@ -879,14 +866,35 @@ const offlineServerScoring = Object.create(null), offlineScoringView = Object.cr
 const offlineClone = value => JSON.parse(JSON.stringify(value ?? null));
 const offlineRows = value => (Array.isArray(value) ? value : value && typeof value === 'object' ? Object.values(value) : []).filter(Boolean);
 
-function offlineTimingActor() {
+// A missing persisted UID is supported only when an actual native Firebase account
+// has a unique, matching, server-confirmed legacy profile. A conflicting UID or
+// duplicate CPF/UID never qualifies. This helper must not call the maintenance gate.
+function confirmedOfflineProfile(raw, cpf, uid) {
+    const rows=offlineRows(raw);
+    const matches=rows.filter(row=>cleanCPF(row.cpf)===cpf);
+    if (!uid || !/^\d{11}$/.test(cpf) || matches.length!==1) return null;
+    const profile=matches[0];
+    if (profile.uid!=null && profile.uid!=='' && profile.uid!==uid) return null;
+    if (rows.some(row=>row!==profile && row.uid===uid)) return null;
+    return profile;
+}
+
+function verifiedOfflineIdentity() {
+    if (!maintenanceAppOpened || !loggedUser || typeof offlineAuthorityUid==='undefined' || typeof verifiedLoginIdentity==='undefined') return null;
     const account = auth?.currentUser;
-    const cpf = loggedUser ? cleanCPF(loggedUser.cpf) : '';
-    if (!maintenanceAppOpened || !maintenanceAllowsApp() || DB_KEY.includes('archive') || !account?.uid ||
+    const cpf = cleanCPF(loggedUser.cpf);
+    if (DB_KEY.includes('archive') || !account?.uid ||
         account.uid !== offlineAuthorityUid || account.email?.toLowerCase() !== cpf + '@dhpe.com.br' ||
-        loggedUser?.uid !== account.uid || verifiedLoginIdentity?.uid !== account.uid || verifiedLoginIdentity.cpf !== cpf) return null;
-    const profile = selectAuthenticatedProfile(offlineRows(rosterState.raw), cpf, account.uid).user;
-    return profile?.uid === account.uid ? profile : null;
+        (loggedUser.uid && loggedUser.uid !== account.uid) || verifiedLoginIdentity?.uid !== account.uid || verifiedLoginIdentity.cpf !== cpf) return null;
+    return confirmedOfflineProfile(rosterState.raw,cpf,account.uid) ? {uid:account.uid,cpf} : null;
+}
+
+function offlineTimingActor() {
+    const identity=verifiedOfflineIdentity();
+    if (!identity || !maintenanceAllowsApp()) return null;
+    const profile=confirmedOfflineProfile(rosterState.raw,identity.cpf,identity.uid);
+    // Scope the local journal by actual Auth UID without assigning it to a legacy database row.
+    return profile?.uid ? profile : profile ? {...profile,uid:identity.uid,offlineLegacy:true} : null;
 }
 
 function currentOfflineJournal() {
@@ -913,12 +921,15 @@ function offlineHasQueuedScoring(moduleName) {
 }
 
 function recordOfflineRoster(account) {
-    offlineAuthorityUid=account?.uid || '';
-    const cpf=loggedUser ? cleanCPF(loggedUser.cpf) : '';
-    if (account?.uid && loggedUser?.uid===account.uid && account.email?.toLowerCase()===cpf+'@dhpe.com.br' &&
-        selectAuthenticatedProfile(offlineRows(rosterState.raw),cpf,account.uid).user?.uid===account.uid) {
+    const match=String(account?.email||'').toLowerCase().match(/^(\d{11})@dhpe\.com\.br$/);
+    const current=auth?.currentUser;
+    const cpf=match?.[1];
+    const sameAccount=!!account?.uid && current?.uid===account.uid && current?.email?.toLowerCase()===account.email?.toLowerCase();
+    const profile=sameAccount && cpf ? confirmedOfflineProfile(rosterState.raw,cpf,account.uid) : null;
+    offlineAuthorityUid=profile ? account.uid : '';
+    if (profile && loggedUser && cleanCPF(loggedUser.cpf)===cpf && (!loggedUser.uid || loggedUser.uid===account.uid)) {
         verifiedLoginIdentity={cpf,uid:account.uid};
-        window.dhndMaintenance?.confirmOpenSession?.();
+        if (!window.dhndMaintenance?.confirmOpenSession?.() && navigator.onLine!==false) void window.dhndMaintenance?.refreshIdentity?.();
     }
 }
 
@@ -941,6 +952,7 @@ function queueOwnOfflineProfile(fields) {
     try {
         const actor=offlineTimingActor(), journal=currentOfflineJournal();
         if (!actor || !journal) throw new Error('AGUARDE A ATUALIZAÇÃO DE SEU PERFIL ANTES DE SALVAR SEM INTERNET.');
+        if (actor.offlineLegacy) throw new Error('O PERFIL ANTIGO PRECISA DO VÍNCULO AO FIREBASE PARA ALTERAR OS DADOS SEM INTERNET.');
         const before=offlineRows(journal.overlay('users',rosterState.raw));
         const after=before.map(user=>user.uid===actor.uid ? {...user,...fields} : user);
         const plan=window.DHNDOfflineJournal.diff('users',before,after,{actorUid:actor.uid,actorCpf:cleanCPF(actor.cpf)});
@@ -954,7 +966,7 @@ function queueOwnOfflineProfile(fields) {
 
 function canJournalPlan(plan, actor) {
     if (!actor || !plan || !Array.isArray(plan.changes)) return false;
-    if (plan.module === 'users') return plan.changes.every(change => {
+    if (plan.module === 'users') return !actor.offlineLegacy && plan.changes.every(change => {
         try {const [uid,cpf]=JSON.parse(change.identity);return uid===actor.uid && cpf===cleanCPF(actor.cpf);} catch (_) {return false;}
     });
     if (plan.module === 'events') return isSuperAdmin(actor);
@@ -976,9 +988,14 @@ function updateOfflineStatus() {
     try { entries = currentOfflineJournal()?.list() || []; } catch (_) { inaccessible = true; }
     const conflicts = entries.filter(entry => entry.status !== 'pending').length;
     const pending = entries.length - conflicts;
-    banner.hidden = !maintenanceAppOpened || (!active && !entries.length && !inaccessible);
+    const ready = window.dhndMaintenance?.offlineAvailable?.() === true &&
+        Object.hasOwn(offlineScoringView,'events') && Object.hasOwn(offlineScoringView,'tempos');
+    banner.hidden = !maintenanceAppOpened;
+    banner.style.background = active || pending || conflicts || inaccessible ? '#fff3cd' : ready ? '#e7f6ec' : '#f1f5f9';
+    banner.style.color = active || pending || conflicts || inaccessible ? '#603a00' : ready ? '#146c38' : '#425166';
     const text = banner.querySelector('[data-offline-message]');
-    if (text) text.textContent = (active ? 'SEM INTERNET · trabalhando com os dados carregados. ' : '') +
+    if (text) text.textContent = (active ? 'SEM INTERNET · trabalhando com os dados carregados. ' :
+        ready ? 'PRONTO PARA USO OFFLINE. ' : window.dhndMaintenance?.state.enabled ? 'MANUTENÇÃO ATIVA · modo offline indisponível. ' : 'PREPARANDO USO OFFLINE · aguarde a confirmação dos dados. ') +
         (pending ? `${pending} alteração(ões) guardada(s) neste aparelho, aguardando confirmação. ` : '') +
         (conflicts ? `${conflicts} pendência(s) precisam de conferência: o servidor foi preservado. ` : '') +
         (inaccessible ? 'Não foi possível ler as pendências deste aparelho. ' : '');
@@ -1256,14 +1273,16 @@ function stopRosterSync() {
 async function confirmRosterFromFirebase() {
     if (!activeDatabaseRef || !rosterConnected || !maintenanceAllowsApp()) return false;
     const root = DB_KEY;
+    const account = auth?.currentUser;
+    const sameAccount = () => (auth?.currentUser?.uid || '') === (account?.uid || '') &&
+        String(auth?.currentUser?.email || '').toLowerCase() === String(account?.email || '').toLowerCase();
     const readNumber = ++rosterReadNumber;
     const stillCurrent = () => rosterReadNumber === readNumber && rosterConnected && navigator.onLine !== false &&
-        DB_KEY === root && maintenanceAllowsApp();
+        DB_KEY === root && maintenanceAllowsApp() && sameAccount();
     rosterStatus = 'loading';
     refreshRosterPanel();
     const controller = new AbortController();
     try {
-        const account = auth?.currentUser;
         const token = account
             ? await awaitWithTimeout(account.getIdToken(), 8000, 'roster/auth-timeout', 'Sessão ainda não confirmada')
             : '';
@@ -2401,7 +2420,8 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
     const root = loginProfileRoot();
     const state = window.dhndMaintenance.state;
     let result = {user:null, code:'profile/missing'};
-    if (state.ready && !state.enabled && DB_KEY === root) {
+    if (!isRestoring && state.ready && !state.enabled && DB_KEY === root &&
+        (typeof offlineAuthorityUid==='undefined' || offlineAuthorityUid===uid)) {
         const cached = selectAuthenticatedProfile(db.users, cpfClean, uid);
         if (cached.user?.uid === uid) result = cached;
     }
@@ -2420,6 +2440,12 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
             }), 16000, 'profile/timeout', 'Tempo de leitura esgotado');
             if (!sameSession()) return false;
             result = selectAuthenticatedProfile(users, cpfClean, uid);
+            if (result.user && DB_KEY===root && typeof recordOfflineRoster==='function' && typeof replaceRoster==='function') {
+                // This read was authenticated, uncached, and tied to the same Firebase account.
+                // Reuse the confirmed roster to prepare offline admission immediately.
+                replaceRoster(users);
+                recordOfflineRoster(account);
+            }
         } catch (error) {
             if (!sameSession()) return false;
             const messages = {
@@ -2639,8 +2665,9 @@ window.recuperarComChave = async function() {
 function initApp(isRestoring = false) {
     if (!maintenanceAllowsApp()) { window.dhndMaintenance.refreshIdentity(); return; }
     maintenanceAppOpened = true; 
-    if(typeof recordOfflineRoster==='function' && auth?.currentUser?.uid===offlineAuthorityUid && rosterReady()) recordOfflineRoster(auth.currentUser);
+    if(typeof recordOfflineRoster==='function' && auth?.currentUser?.uid===offlineAuthorityUid) recordOfflineRoster(auth.currentUser);
     window.dhndMaintenance?.confirmOpenSession?.();
+    if(typeof verifiedOfflineIdentity==='function' && !verifiedOfflineIdentity() && rosterConnected && navigator.onLine!==false) void confirmRosterFromFirebase();
     if(typeof updateOfflineStatus==='function') updateOfflineStatus();
     trocarTela('app');
     const btnAdm = document.getElementById('btn-adm');
@@ -9022,7 +9049,7 @@ if (outcome === 'accepted') { const banner = document.getElementById('pwa-instal
 window.closeInstallBanner = () => { const banner = document.getElementById('pwa-install-banner'); if(banner) banner.style.display = 'none'; };
 if ('serviceWorker' in navigator) { 
     window.addEventListener('load', () => { 
-        navigator.serviceWorker.register('./sw.js').then((reg) => { 
+        navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then((reg) => { 
             console.log('[SW] Registrado com Sucesso:', reg.scope);
         }).catch((err) => { 
             console.error('[SW] Erro no registro:', err); 
@@ -9887,7 +9914,7 @@ window.solicitarPermissaoPush = async function() {
 
         // 3. Registra o MESMO service worker usado pelo PWA e pelo FCM
         const registration =
-            await navigator.serviceWorker.register("./sw.js");
+            await navigator.serviceWorker.register("./sw.js",{updateViaCache:'none'});
 
         await navigator.serviceWorker.ready;
 
