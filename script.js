@@ -180,7 +180,8 @@ function toast(m, type="info") {
         t.className = "toast"; 
         let icon = '<i class="fas fa-info-circle"></i>';
         if(type === "error") { t.classList.add("error"); icon = '<i class="fas fa-exclamation-triangle"></i>'; } 
-        t.innerHTML = `${icon} <span>${m}</span>`; 
+        t.innerHTML = `${icon} <span></span>`;
+        t.querySelector('span').textContent = String(m ?? '');
         t.classList.add('show'); 
         setTimeout(()=>t.classList.remove('show'), 3000);
     } 
@@ -1512,15 +1513,47 @@ window.renderAuditLog = function() {
         let logAuthors = db.auditLog ? db.auditLog.map(log => log.author).filter(Boolean) : [];
         let currentOrgs = db.users.filter(u => u.role === 'ORGANIZER' || u.role === 'ADMIN' || isSuperAdmin(u)).map(u => `${u.nome} (${isSuperAdmin(u) ? 'SUPER-ADM' : u.role})`);
         const uniqueAuthors = [...new Set([...logAuthors, ...currentOrgs])].sort();
-        let optionsHtml = '<option value="ALL">TODOS OS ORGANIZADORES (GERAL)</option>';
-        uniqueAuthors.forEach(author => { optionsHtml += `<option value="${author}">${author}</option>`; });
-        filterSelect.innerHTML = optionsHtml;
+        filterSelect.replaceChildren();
+        const allAuthorsOption = document.createElement('option');
+        allAuthorsOption.value = 'ALL';
+        allAuthorsOption.textContent = 'TODOS OS ORGANIZADORES (GERAL)';
+        filterSelect.appendChild(allAuthorsOption);
+        uniqueAuthors.forEach(author => {
+            const option = document.createElement('option');
+            option.value = author;
+            option.textContent = author;
+            filterSelect.appendChild(option);
+        });
         if (uniqueAuthors.includes(currentFilter) || currentFilter === 'ALL') filterSelect.value = currentFilter; else { currentFilter = 'ALL'; filterSelect.value = 'ALL'; }
     }
     let filteredLogs = db.auditLog || []; if (currentFilter !== 'ALL') filteredLogs = filteredLogs.filter(log => log.author === currentFilter);
     const sorted = [...filteredLogs].sort((a,b) => new Date(b.date) - new Date(a.date));
     if(sorted.length === 0) { listDiv.innerHTML = '<div style="text-align:center; padding:20px; color:#999;">Nenhum registro encontrado para este organizador.</div>'; return; }
-    listDiv.innerHTML = sorted.map(log => `<div style="padding:10px; border-bottom:1px solid #e2e8f0; margin-bottom:5px; background:white; border-radius:6px; box-shadow:0 1px 3px rgba(0,0,0,0.05); position:relative;"><div style="font-size:9px; color:#94a3b8; margin-bottom:4px; display:flex; justify-content:space-between; padding-right: 25px;"><span>${new Date(log.date).toLocaleString('pt-BR')}</span><b style="color:var(--pe-blue)">${log.author}</b></div><div style="color:#334155; font-weight:bold; font-size:11px; line-height:1.3; padding-right: 25px;">${log.desc}</div><button onclick="confirmarDeletarLog('${log.id}')" style="position:absolute; right:5px; top:50%; transform:translateY(-50%); background:transparent; border:none; color:var(--pe-red); cursor:pointer; font-size:14px; padding:10px;"><i class="fas fa-trash-alt"></i></button></div>`).join('');
+    listDiv.replaceChildren();
+    sorted.forEach(log => {
+        const row = document.createElement('div');
+        row.style.cssText = 'padding:10px; border-bottom:1px solid #e2e8f0; margin-bottom:5px; background:white; border-radius:6px; box-shadow:0 1px 3px rgba(0,0,0,0.05); position:relative;';
+        const header = document.createElement('div');
+        header.style.cssText = 'font-size:9px; color:#94a3b8; margin-bottom:4px; display:flex; justify-content:space-between; padding-right:25px;';
+        const date = document.createElement('span');
+        const parsedDate = new Date(log.date);
+        date.textContent = Number.isNaN(parsedDate.getTime()) ? '' : parsedDate.toLocaleString('pt-BR');
+        const author = document.createElement('b');
+        author.style.color = 'var(--pe-blue)';
+        author.textContent = String(log.author ?? '');
+        header.append(date, author);
+        const description = document.createElement('div');
+        description.style.cssText = 'color:#334155; font-weight:bold; font-size:11px; line-height:1.3; padding-right:25px;';
+        description.textContent = String(log.desc ?? '');
+        const removeButton = document.createElement('button');
+        removeButton.type = 'button';
+        removeButton.setAttribute('aria-label', 'Excluir registro');
+        removeButton.style.cssText = 'position:absolute; right:5px; top:50%; transform:translateY(-50%); background:transparent; border:none; color:var(--pe-red); cursor:pointer; font-size:14px; padding:10px;';
+        removeButton.innerHTML = '<i class="fas fa-trash-alt"></i>';
+        removeButton.addEventListener('click', () => window.confirmarDeletarLog(log.id));
+        row.append(header, description, removeButton);
+        listDiv.appendChild(row);
+    });
 };
 
 window.confirmarDeletarLog = function(logId) { showConfirm("EXCLUIR REGISTRO?", "Deseja apagar este registro do histórico?", '<i class="fas fa-trash-alt" style="color:var(--pe-red)"></i>', function(res) { if(res) { const idx = db.auditLog.findIndex(l => String(l.id) === String(logId)); if(idx > -1) { db.auditLog.splice(idx, 1); saveDB('auditLog'); renderAuditLog(); toast("REGISTRO EXCLUÍDO"); } } }); };
@@ -1983,7 +2016,12 @@ document.addEventListener("DOMContentLoaded", function() {
                         const match = cidade.substring(matchIndex, matchIndex + termo.length);
                         const after = cidade.substring(matchIndex + termo.length);
                         
-                        item.innerHTML = `${before}<strong style="color:var(--pe-blue); font-weight:900;">${match}</strong>${after}`;
+                        item.appendChild(document.createTextNode(before));
+                        const highlighted = document.createElement('strong');
+                        highlighted.style.cssText = 'color:var(--pe-blue); font-weight:900;';
+                        highlighted.textContent = match;
+                        item.appendChild(highlighted);
+                        item.appendChild(document.createTextNode(after));
                         
                         item.addEventListener('mouseenter', () => item.style.background = '#f8fafc');
                         item.addEventListener('mouseleave', () => item.style.background = 'white');
