@@ -2243,9 +2243,6 @@ window.fazerLogin = async function() {
         return false;
     }
 
-    const legacyAllowed = maintenanceAllowsApp() && !window.dhndMaintenance?.state.enabled;
-    const localUser = legacyAllowed ? db.users.find(user => user && cleanCPF(user.cpf) === cpf) : null;
-    const legacyPasswordMatches = !!localUser && (localUser.pass === password || localUser.adminNewPass === password);
     const button = document.getElementById('btn-acessar');
     const previousDisabled = button?.disabled;
     loginInProgress = true;
@@ -2258,29 +2255,20 @@ window.fazerLogin = async function() {
         try {
             await auth.signInWithEmailAndPassword(email, authPassword);
         } catch (error) {
-            const canMigrate = legacyPasswordMatches && !localUser.uid && credentialError(error)
-                && maintenanceAllowsApp() && !window.dhndMaintenance?.state.enabled;
-            if (!canMigrate) {
-                if (!credentialError(error) || !/^(?:\d{6}|DHND-[A-Za-z0-9_-]{22})$/.test(code)) return reportAuthError(error);
-                try {
-                    const data = await requestTemporaryPasswordReset(cpf, code);
-                    openTemporaryPasswordSetup({cpf, remember, resetCode:data.resetCode, uid:data.uid});
-                    return true;
-                } catch (recoveryError) {
-                    if (recoveryError?.code === 'functions/permission-denied') {
-                        toast('CPF, SENHA OU CÓDIGO INVÁLIDOS. O CÓDIGO TEMPORÁRIO É VÁLIDO POR 5 MINUTOS E SÓ PODE SER USADO UMA VEZ.', 'error');
-                        return false;
-                    }
-                    toast(recoveryError?.code === 'functions/resource-exhausted'
-                        ? 'AGUARDE UM POUCO E TENTE O CÓDIGO NOVAMENTE.'
-                        : 'NÃO FOI POSSÍVEL VALIDAR O CÓDIGO TEMPORÁRIO. VERIFIQUE A CONEXÃO E TENTE NOVAMENTE.', 'error');
+            if (!credentialError(error) || !/^(?:\d{6}|DHND-[A-Za-z0-9_-]{22})$/.test(code)) return reportAuthError(error);
+            try {
+                const data = await requestTemporaryPasswordReset(cpf, code);
+                openTemporaryPasswordSetup({cpf, remember, resetCode:data.resetCode, uid:data.uid});
+                return true;
+            } catch (recoveryError) {
+                if (recoveryError?.code === 'functions/permission-denied') {
+                    toast('CPF, SENHA OU CÓDIGO INVÁLIDOS. O CÓDIGO TEMPORÁRIO É VÁLIDO POR 5 MINUTOS E SÓ PODE SER USADO UMA VEZ.', 'error');
                     return false;
                 }
-            }
-            try {
-                await auth.createUserWithEmailAndPassword(email, authPassword);
-            } catch (migrationError) {
-                return reportAuthError(migrationError);
+                toast(recoveryError?.code === 'functions/resource-exhausted'
+                    ? 'AGUARDE UM POUCO E TENTE O CÓDIGO NOVAMENTE.'
+                    : 'NÃO FOI POSSÍVEL VALIDAR O CÓDIGO TEMPORÁRIO. VERIFIQUE A CONEXÃO E TENTE NOVAMENTE.', 'error');
+                return false;
             }
         }
         return await finishLogin(cpf, remember);
@@ -6387,7 +6375,7 @@ window.openEditUserModal = function(cpf){
     if(u){ 
         document.getElementById('super-edit-old-cpf').value = u.cpf;
         document.getElementById('super-edit-name').value = u.nome; document.getElementById('super-edit-cpf').value = u.cpf; document.getElementById('super-edit-city').value = u.city; document.getElementById('super-edit-uf').value = u.uf || "PE"; document.getElementById('super-edit-tel').value = u.tel;
-        document.getElementById('super-edit-nasc').value = u.nasc || ""; if(document.getElementById('super-edit-cbc')) document.getElementById('super-edit-cbc').value = u.cbc || ""; const newPassInput = document.getElementById('super-edit-new-pass'); if(newPassInput) newPassInput.value = "";
+        document.getElementById('super-edit-nasc').value = u.nasc || ""; if(document.getElementById('super-edit-cbc')) document.getElementById('super-edit-cbc').value = u.cbc || "";
         const catSelect = document.getElementById('super-edit-cat'); const allCats = db.config.categories.filter(c => c.active).sort((a, b) => comparePublicCategories(a.name, b.name)); catSelect.innerHTML = allCats.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
         document.getElementById('super-edit-temp-pass-display').textContent = '';
         catSelect.value = u.cat; openModal('modal-super-edit'); 
@@ -6401,16 +6389,12 @@ window.saveSuperEdit = async function() {
     if(idx > -1) { 
         const oldU = db.users[idx];
         const newName = document.getElementById('super-edit-name').value.toUpperCase(); const newCpf = document.getElementById('super-edit-cpf').value; const newCity = document.getElementById('super-edit-city').value.toUpperCase(); const newUf = document.getElementById('super-edit-uf').value; const newCat = document.getElementById('super-edit-cat').value.toUpperCase();
-        const newTel = document.getElementById('super-edit-tel').value; const newNasc = document.getElementById('super-edit-nasc').value; const newCbc = document.getElementById('super-edit-cbc') ? document.getElementById('super-edit-cbc').value : ""; const passField = document.getElementById('super-edit-new-pass');
-        const newPassInput = passField ? passField.value.trim() : "";
-        if (newPassInput && newPassInput.length < 6) return toast("A senha deve ter no mínimo 6 dígitos", "error");
+        const newTel = document.getElementById('super-edit-tel').value; const newNasc = document.getElementById('super-edit-nasc').value; const newCbc = document.getElementById('super-edit-cbc') ? document.getElementById('super-edit-cbc').value : "";
         let changes = []; if (oldU.cat !== newCat) changes.push(`Categoria: ${oldU.cat} ➔ ${newCat}`);
         if (oldU.nome !== newName) changes.push(`Nome: ${oldU.nome} ➔ ${newName}`); if (oldU.city !== newCity) changes.push(`Cidade: ${oldU.city} ➔ ${newCity}`);
         if (oldU.uf !== newUf) changes.push(`UF: ${oldU.uf} ➔ ${newUf}`); if (oldU.cbc !== newCbc) changes.push(`CBC: ${oldU.cbc || '(Vazio)'} ➔ ${newCbc || '(Vazio)'}`);
-        if (newPassInput !== "") changes.push(`Senha Master Alterada`);
         db.users[idx].nome = newName; db.users[idx].cpf = newCpf; db.users[idx].city = newCity; db.users[idx].uf = newUf;
         db.users[idx].cat = newCat; db.users[idx].tel = newTel; db.users[idx].nasc = newNasc; db.users[idx].cbc = newCbc;
-        if (newPassInput) db.users[idx].adminNewPass = newPassInput;
         if (!await saveDB('users')) return; 
         if(changes.length > 0) { window.logAction(`Editou o atleta ${oldU.nome}. Alterações: ${changes.join(' | ')}`); } else { window.logAction(`Acessou a edição do atleta ${oldU.nome} sem realizar mudanças.`); }
         toast("ALTERADO!"); fecharModal('modal-super-edit'); filterPilots('edit-user', true);

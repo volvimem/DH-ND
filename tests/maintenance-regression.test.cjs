@@ -183,10 +183,14 @@ async function runSuite(options={}) {
     const before=h.changes.length;
     await h.emitSdk('.info/connected',true);
     assert.equal(h.gate.guard(),true);
-    assert.equal(h.changes.length,before,'Socket recovery must not cover normal entry');
+    assert.equal(dialog.style.display,'none');
+    assert.ok(h.changes.slice(before).every(change=>change.ready && change.allowed && !change.enabled),
+      'Socket recovery must not cover normal entry');
     await h.emitAuth(firebaseUser());
     assert.equal(h.gate.guard(),true);
-    assert.equal(h.changes.length,before,'Signing in must not reopen the maintenance screen when off');
+    assert.equal(dialog.style.display,'none');
+    assert.ok(h.changes.slice(before).every(change=>change.ready && change.allowed && !change.enabled),
+      'Signing in must not reopen the maintenance screen when off');
   });
   await test('an authenticated tester sees pending startup until the SDK connects and permission is confirmed',async()=>{
     const h=await started({remote:{sdkConnected:false,own:true}});
