@@ -200,7 +200,9 @@ function createRecoveryHandlers({
         if (!isAthleteAccount(account, adminUid)) return false;
         const link = await rosterLink(database, account, cpf, stage + '_roster_read');
         if (exactLinkOnly) return link === 'linked';
-        if (link === 'linked' || link === 'legacy') return true;
+        // An old profile without an Auth UID has not been verified as belonging
+        // to this account. Neither an ADM code nor an existing grant may reset it.
+        if (link === 'linked') return true;
         return link === 'absent' && await pendingRegistration(database, account.uid, digest(cpf), stage + '_pending_read');
     }
 
