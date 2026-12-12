@@ -1516,10 +1516,11 @@ function sorteioParticipantePublico(
 
 function sorteioPodeExecutar(
     caller,
-    draw
+    draw,
+    authUid
 ) {
 
-    if (!caller) {
+    if (!caller || typeof authUid !== 'string' || !authUid) {
         return false;
     }
 
@@ -1531,24 +1532,9 @@ function sorteioPodeExecutar(
             .toUpperCase();
 
 
-    const callerCpf =
-        sorteioCpfLimpo(
-            caller?.cpf
-        );
-
-
-    // ======================================================
-    // ADMIN CADASTRADO
-    // OU ADMINISTRADOR GERAL DO SISTEMA
-    // ======================================================
-
-    if (
-        role === "ADMIN" ||
-        callerCpf === "08327632418"
-    ) {
-
-        return true;
-    }
+    // O CPF do endereço técnico e o papel no cadastro não autenticam o dono.
+    // A conta administrativa é a mesma UID usada nas regras de manutenção.
+    if (role === "ADMIN") return authUid === "tDeADU7gVwgJHGmWdylwXa28p833";
 
 
     // ======================================================
@@ -1561,6 +1547,8 @@ function sorteioPodeExecutar(
 
         return false;
     }
+
+    if (caller.uid !== authUid) return false;
 
 
     // ======================================================
@@ -2041,7 +2029,8 @@ if (
                             if (
                                 !sorteioPodeExecutar(
                                     caller,
-                                    draw
+                                    draw,
+                                    request.auth.uid
                                 )
                             ) {
 
