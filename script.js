@@ -2281,12 +2281,20 @@ window.fazerLogin = async function() {
     }
 };
 
+// Legacy profiles without a Firebase UID stay pending until their ownership is
+// verified. Keep only the already authorized Super ADM account operational.
+const LEGACY_SUPER_ADMIN_UID = 'tDeADU7gVwgJHGmWdylwXa28p833';
+const LEGACY_SUPER_ADMIN_CPF = '08327632418';
 function selectAuthenticatedProfile(users, cpf, uid) {
     const candidates = Object.values(users || {}).filter(entry => entry && cleanCPF(entry.cpf) === cpf);
     const matches = candidates.filter(entry => entry.uid === uid);
     if (matches.length === 1) return {user:matches[0], code:''};
     if (matches.length > 1) return {user:null, code:'profile/duplicate'};
-    if (candidates.length === 1 && !candidates[0].uid) return {user:candidates[0], code:''};
+    if (candidates.length === 1 && !candidates[0].uid) {
+        const superAdmin = uid === LEGACY_SUPER_ADMIN_UID && cpf === LEGACY_SUPER_ADMIN_CPF &&
+            candidates[0].role === 'ADMIN';
+        return superAdmin ? {user:candidates[0], code:''} : {user:null, code:'profile/pending'};
+    }
     return {user:null, code:candidates.length ? 'profile/conflict' : 'profile/missing'};
 }
 
@@ -2444,13 +2452,9 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
         return false;
     }
     const root = loginProfileRoot();
-    const state = window.dhndMaintenance.state;
     let result = {user:null, code:'profile/missing'};
-    if (!isRestoring && state.ready && !state.enabled && DB_KEY === root &&
-        (typeof offlineAuthorityUid==='undefined' || offlineAuthorityUid===uid)) {
-        const cached = selectAuthenticatedProfile(db.users, cpfClean, uid);
-        if (cached.user?.uid === uid) result = cached;
-    }
+    // A local roster can be edited in the browser; every new login must confirm
+    // the UID binding against the server before granting a profile.
     if (!result.user) {
         if (!isRestoring) toast('LOGIN VALIDADO. CARREGANDO CADASTRO...', 'info');
         try {
@@ -2500,6 +2504,8 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
         if (!sameSession()) return false;
         toast(result.code === 'profile/missing'
             ? 'LOGIN VALIDADO, MAS O CADASTRO NÃO FOI ENCONTRADO. FALE COM O SUPORTE. [CAD-AUSENTE]'
+            : result.code === 'profile/pending'
+            ? 'LOGIN VALIDADO. SEU CADASTRO ANTIGO AGUARDA VERIFICAÇÃO. AGUARDE A LIBERAÇÃO. [CAD-PENDENTE]'
             : 'LOGIN VALIDADO, MAS HÁ UMA DIVERGÊNCIA NO CADASTRO. FALE COM O SUPORTE. [CAD-VINCULO]', 'error');
         return false;
     }
