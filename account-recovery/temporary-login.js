@@ -199,11 +199,9 @@ function createRecoveryHandlers({
     async function eligibleAthlete(database, account, cpf, adminUid, stage, exactLinkOnly = false) {
         if (!isAthleteAccount(account, adminUid)) return false;
         const link = await rosterLink(database, account, cpf, stage + '_roster_read');
-        if (exactLinkOnly) return link === 'linked';
-        // An old profile without an Auth UID has not been verified as belonging
-        // to this account. Neither an ADM code nor an existing grant may reset it.
-        if (link === 'linked') return true;
-        return link === 'absent' && await pendingRegistration(database, account.uid, digest(cpf), stage + '_pending_read');
+        // A provisional registration does not prove ownership of the CPF.
+        // Existing grants must also stop working if the profile is not UID-linked.
+        return link === 'linked';
     }
 
     function grantReference(database, cpf, recoveryKey = false) {
@@ -281,21 +279,12 @@ function createRecoveryHandlers({
         const uid = account.uid;
         const reference = registrationReference(database, uid);
         if (action === 'registration-status') {
-            return {allowed: link === 'absent' && await pendingRegistration(database, uid, cpfDigest, 'self_pending_read')};
+            return {allowed: false};
         }
         if (action === 'registration-start') {
-            const createdAt = Date.parse(account.metadata?.creationTime);
-            const currentTime = now();
-            if (link !== 'absent' || !Number.isFinite(createdAt) || createdAt > currentTime + 5000 ||
-                currentTime - createdAt > NEW_ACCOUNT_MS) throw registrationDenied();
-            const pending = {uid, cpfDigest, status: 'pending', expiresAt: currentTime + PENDING_EXPIRATION_MS};
-            const result = await updateGrant(reference, 'self_pending_start', current => {
-                if (current == null) return pending;
-            });
-            if (!result.committed || !isActivePendingRegistration(result.snapshot.val(), uid, cpfDigest, now())) {
-                throw registrationDenied();
-            }
-            return {allowed: true};
+            // The old client could create an Auth account without identity review.
+            // Keep the endpoint closed until the SMS and approval flow is released.
+            throw registrationDenied();
         }
 
         if (link !== 'linked') throw registrationDenied();
@@ -396,3 +385,4 @@ function createRecoveryHandlers({
 }
 
 module.exports = {createRecoveryHandlers};
+
