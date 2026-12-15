@@ -1,1 +1,30 @@
-node_modules/ 
+# Dependencies and local tooling
+node_modules/
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+ui-debug.log
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+*.local
+.runtimeconfig.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+credentials.json
+google-credentials.json
+*firebase-adminsdk*.json
+*service-account*.json
+*serviceAccount*.json
+
+# Local exports and backups
+firebase-export-*/
+firebase-export/
+*.bak
+*.backup
