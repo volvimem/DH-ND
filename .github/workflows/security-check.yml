@@ -31,3 +31,14 @@ jobs:
           done
       - name: Run regression tests without Firebase credentials
         run: node --test tests/*.test.cjs
+      - name: Archive the exact public source tested
+        if: github.ref == 'refs/heads/codex/security-finalization-20261215'
+        run: git archive --format=zip HEAD -o source-snapshot.zip
+      - name: Keep review source for one day
+        if: github.ref == 'refs/heads/codex/security-finalization-20261215'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: security-source-snapshot
+          path: source-snapshot.zip
+          retention-days: 1
+          if-no-files-found: error
