@@ -1,0 +1,33 @@
+name: Security and regression checks
+
+on:
+  push:
+    branches: [main, codex/security-finalization-20261215]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check JavaScript syntax
+        run: |
+          set -eu
+          node --version
+          for file in ./*.js functions/*.js account-recovery/*.js; do
+            node --check "$file"
+          done
+      - name: Run regression tests without Firebase credentials
+        run: node --test tests/*.test.cjs
