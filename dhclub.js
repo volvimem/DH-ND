@@ -50,6 +50,7 @@ let clubMaintenanceInitPromise = null;
 let clubEventsBound = false;
 let clubMaintenanceRunning = false;
 let clubSessionUID = null;
+let clubVerifiedAdmin = null;
 let stopClubProfileListener = null;
 
 function clubMaintenanceAllowed() {
@@ -61,6 +62,7 @@ function pauseClubForMaintenance() {
   clubMaintenancePaused = true;
   clubMaintenanceRunning = false;
   clubSessionUID = null;
+  clubVerifiedAdmin = null;
   if (stopClubProfileListener) stopClubProfileListener();
   stopClubProfileListener = null;
   database.ref(DB_KEY).off('value');
@@ -1791,20 +1793,26 @@ function memoryCardMarkup(
 
           <div class="memory-bike-art">
 
-  <img
-    class="memory-bike-photo"
-    src="${esc(card.image || '')}"
-    alt="${esc(card.brand + ' ' + card.model)}"
-    loading="lazy"
-    onerror="
-      this.style.display='none';
-      this.nextElementSibling.style.display='block';
-    "
-  />
+  ${card.image ? `<picture>
+    <source type="image/webp" srcset="${esc(card.image.replace(/\.png$/, '.webp'))}">
+    <img
+      class="memory-bike-photo"
+      src="${esc(card.image)}"
+      alt="${esc(card.brand + ' ' + card.model)}"
+      width="256"
+      height="192"
+      loading="lazy"
+      decoding="async"
+      onerror="
+        this.parentElement.hidden = true;
+        this.parentElement.nextElementSibling.style.display = 'block';
+      "
+    />
+  </picture>` : ''}
 
   <div
     class="memory-bike-svg-fallback"
-    style="display:none;"
+    style="display:${card.image ? 'none' : 'block'};"
   >
     ${
       memoryBikeArt(
@@ -2832,44 +2840,7 @@ const dateBR = v => {
 };
 
 
-const isAdmin = u => {
-
-  if (!u) {
-    return false;
-  }
-
-
-  if (
-    String(
-      u.role ||
-      ''
-    )
-      .toUpperCase() ===
-    'ADMIN'
-  ) {
-
-    return true;
-  }
-
-
-  const cpf =
-    cleanCPF(
-      u.cpf
-    );
-
-
-  if (
-    cpf ===
-    '08327632418'
-  ) {
-
-    return true;
-  }
-
-
-  return false;
-};
-
+const isAdmin = user => String(user?.role || '').toUpperCase() === 'ADMIN' || isGeneralAdmin(user);
 
 const isOrganizer = u =>
   !!u &&
@@ -2881,21 +2852,12 @@ const isOrganizer = u =>
   'ORGANIZER';
 
 
-const isGeneralAdmin = u => {
-
-  if (!u) {
-    return false;
-  }
-
-
-  return (
-    cleanCPF(
-      u.cpf
-    ) ===
-    '08327632418'
-  );
-};
-
+function isGeneralAdmin(user) {
+  const account = auth.currentUser;
+  return !!clubVerifiedAdmin && clubVerifiedAdmin.uid === account?.uid &&
+    clubVerifiedAdmin.cpf === cleanCPF(user?.cpf) && clubAccountMatchesSession(user, account) &&
+    ['ADMIN', 'ORGANIZER'].includes(String(user.role || '').toUpperCase());
+}
 
 function organizerCanManageEvent(
   user,
@@ -2969,7 +2931,8 @@ function clubFindSessionProfile(profiles, account, session) {
   const matches = profiles.filter(profile => cleanCPF(profile?.cpf) === cpf);
   const bound = matches.filter(profile => profile.uid && clubAccountMatchesSession(profile, account));
   if (bound.length === 1) return bound[0];
-  if (matches.length === 1 && !matches[0].uid) return matches[0];
+  if (matches.length === 1 && !matches[0].uid && matches[0].role === 'ADMIN' &&
+      isGeneralAdmin(matches[0])) return matches[0];
   return null;
 }
 
@@ -25795,87 +25758,7 @@ async function init() {
   );
 
 
-  // ========================================================
-  // 3. TENTA RESTAURAR LOGIN
-  // ========================================================
-
-  if (!currentMaintenance()) return;
-
-  if (!auth.currentUser) {
-
-    const cpfAuth =
-      cleanCPF(
-        loggedUser.cpf
-      );
-
-
-    const senhaLocal =
-      String(
-        loggedUser.pass ||
-        ''
-      );
-
-
-    if (
-      cpfAuth.length === 11 &&
-      senhaLocal
-    ) {
-
-      const emailFake =
-        `${cpfAuth}@dhpe.com.br`;
-
-
-      const authPass =
-        senhaLocal.length < 6
-
-          ? senhaLocal.padEnd(
-              6,
-              '0'
-            )
-
-          : senhaLocal;
-
-
-      setClubLoading(
-        'RENOVANDO LOGIN…'
-      );
-
-
-      try {
-
-        await withTimeout(
-
-          auth
-            .signInWithEmailAndPassword(
-              emailFake,
-              authPass
-            ),
-
-          8000,
-
-          'AUTH_TIMEOUT'
-
-        );
-
-
-        console.log(
-          '[DH-CLUB] Firebase Auth restaurado.'
-        );
-
-
-      } catch (
-        authError
-      ) {
-
-        console.warn(
-          '[DH-CLUB] Falha no login Firebase:',
-          authError
-        );
-      }
-    }
-  }
-
-
+  // A sessão do Firebase é restaurada pelo SDK antes de abrir o Club.
   // ========================================================
   // 4. SE CONTINUA SEM AUTH
   // ========================================================
@@ -26004,7 +25887,18 @@ async function init() {
     );
 
 
-  if (!updateClubProfile(profileSnap ? objValues(profileSnap.val()) : core.users)) return;
+  const initialProfiles = profileSnap ? objValues(profileSnap.val()) : core.users;
+  const staffProfile = initialProfiles.find(profile => clubAccountMatchesSession(profile, account) &&
+    ['ADMIN', 'ORGANIZER'].includes(String(profile.role || '').toUpperCase()));
+  if (staffProfile) {
+    try {
+      // Os privilégios gerais dependem do acesso às configurações privadas no Firebase.
+      await window.dhndMaintenance.getPolicy();
+      if (!currentMaintenance() || !sameAccount()) return;
+      clubVerifiedAdmin = {uid:account.uid, cpf:cleanCPF(staffProfile.cpf)};
+    } catch (_) { /* A função do cadastro continua disponível para perfis vinculados. */ }
+  }
+  if (!updateClubProfile(initialProfiles)) return;
 
   const avatar = document.getElementById('club-avatar-initials');
   if (avatar) avatar.textContent = initials(loggedUser.nome);

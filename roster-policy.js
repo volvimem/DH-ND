@@ -87,12 +87,17 @@
             if (result.invalid) return result;
             result.remove = {key, before};
         }
-        for (const user of currentUsers || []) {
+        const edit = options.edit;
+        if (edit && (!state.keys.has(edit.user) || !profile(edit.fields))) {
+            result.invalid = true;
+            return result;
+        }
+        for (const user of edit ? [edit.user] : currentUsers || []) {
             if (!profile(user) || user === options.remove) continue;
             const key = state.keys.get(user);
             const before = state.records.get(key);
             if (!before) continue;
-            const after = clientProfile(user);
+            const after = clientProfile(edit ? {...before, ...edit.fields} : user);
             const fields = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(field => !equal(before[field], after[field]));
             if (fields.length) result.changes.push({key,before,after:copy(after),fields});
         }

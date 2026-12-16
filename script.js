@@ -30,7 +30,7 @@ const DEFAULT_CATS = [
     {name: "OPEN", active: true}, {name: "RÍGIDA", active: true}, {name: "ENDURO", active: true}, {name: "ESTREANTE", active: true},
     {name: "E-BIKE", active: true}, {name: "PCD", active: true}
 ];
-const DEFAULT_DB = { users: [], events: [], tempos: [], ranking: [], notifications: [], auditLog: [], x1_duels: [], config: { phone: '', rerunPass: 'admin123', allowAllIDs: false, categories: DEFAULT_CATS } };
+const DEFAULT_DB = { users: [], events: [], tempos: [], ranking: [], notifications: [], auditLog: [], x1_duels: [], config: { phone: '', rerunPass: '', allowAllIDs: false, categories: DEFAULT_CATS } };
 var db = DEFAULT_DB;
 
 function getSeasonEvents() {
@@ -211,8 +211,15 @@ function getEventMapsLink(event) {
     if (!url) return '';
     return `<a href="${escapeRegistrationOption(url)}" target="_blank" rel="noopener noreferrer" title="Localização da pista no Google Maps" aria-label="Abrir localização da pista no Google Maps" style="display:inline-flex; align-items:center; color:#4285f4; font-size:20px; text-decoration:none;"><i class="fas fa-map-marker-alt" aria-hidden="true"></i></a>`;
 }
-function updateSupportLink() { 
-    const phone = (db && db.config && db.config.phone) ? db.config.phone : '';
+function supportPhone() {
+    const configured = cleanCPF(db?.config?.phone || '');
+    if (configured) return configured;
+    const link = document.getElementById('btn-support-login');
+    return link?.hostname === 'wa.me' ? cleanCPF(link.pathname).replace(/^55/, '') : '';
+}
+
+function updateSupportLink() {
+    const phone = supportPhone();
     const btn = document.getElementById('btn-support-header');
     if (btn) btn.href = `https://wa.me/55${phone}`; 
 }
@@ -237,6 +244,10 @@ function compressImage(file, maxWidth, callback) {
         img.onerror = () => callback(null); img.src = event.target.result; 
     };
     reader.onerror = () => callback(null);
+}
+
+function matchesTimingMasterPassword(password) {
+    return typeof password === 'string' && password.length > 0 && password === db.config?.rerunPass;
 }
 
 function uploadImageToStorage(base64Data, path) {
@@ -465,23 +476,7 @@ let c = catName.toUpperCase().trim(); if(c === "OPEN") return "OPEN (EXTRA)"; if
 if(c === "RÍGIDA" || c === "RIGIDA") return "RÍGIDA (EXTRA)"; if (/^ENDURO(?:\s*\((?:EXTRA|OFICIAL)\))?$/.test(c)) return "ENDURO"; if(c === "E-BIKE") return "E-BIKE (EXTRA)";
 if(c === "PCD") return "PCD (EXTRA)"; return c; };
 
-window.isSuperAdmin = function(u) {
-    if (!u) return false;
-
-    // Administradores definidos no cadastro
-    if (u.role === 'ADMIN') {
-        return true;
-    }
-
-    // Administrador Geral do sistema
-    const cpf = cleanCPF(u.cpf);
-
-    if (cpf === "08327632418") {
-        return true;
-    }
-
-    return false;
-};
+window.isSuperAdmin = user => user?.role === 'ADMIN';
 
 window.canManageEvent = function(evtId) {
     if(isSuperAdmin(loggedUser)) return true;
@@ -567,11 +562,12 @@ function applyAdminPermissions() {
 }
 
 function setupAutoSave() {
+    try { localStorage.removeItem('autosave_adm-cfg-rerun-pass'); } catch (_) {}
     const elements = document.querySelectorAll('input:not([type="password"]):not([type="file"]), select, textarea');
     elements.forEach(el => {
         if(!el.id) return;
         const ignoreList = ['login-cpf', 'login-pass', 'rec-cpf', 'adm-incomplete-cpf', 'cad-nome', 'cad-cpf', 'cad-tel', 'cad-city', 'cad-uf', 'cad-gender', 'cad-nasc', 'cad-cat-override', 'cad-sec-a', 'cad-pass', 'adm-pass-check', 'prof-current-pass', 'prof-new-pass', 'backup-input-file', 'adm-res-idx-edit', 'adm-res-id', 'adm-evt-id-edit', 'adm-org-selected-cpf', 'super-edit-old-cpf', 'adm-edit-user-search', 'adm-cfg-search', 'adm-org-search', 'cad-cbc', 'prof-edit-cbc', 'super-edit-cbc'];
-        if(ignoreList.includes(el.id) || el.id === 'login-code') return;
+        if(ignoreList.includes(el.id) || el.id === 'login-code' || el.id.startsWith('adm-registration-')) return;
         const savedVal = localStorage.getItem('autosave_' + el.id);
         if(savedVal !== null) { if(el.type === 'checkbox') el.checked = (savedVal === 'true'); else el.value = savedVal; }
     
@@ -777,9 +773,8 @@ db.events.forEach(e => {
         e.status = "CLOSED";
     }
 });
-    if(!db.config) db.config = { phone: '', rerunPass: 'admin123', allowAllIDs: false, categories: DEFAULT_CATS };
+    if(!db.config) db.config = { phone: '', rerunPass: '', allowAllIDs: false, categories: DEFAULT_CATS };
     db.config.categories = window.DHNDCategories.withEnduro(db.config.categories || DEFAULT_CATS);
-    if(!db.config.rerunPass) db.config.rerunPass = 'admin123';
     ensureAdminExists();
 }
 
@@ -929,7 +924,9 @@ function recordOfflineRoster(account) {
     const profile=sameAccount && cpf ? confirmedOfflineProfile(rosterState.raw,cpf,account.uid) : null;
     offlineAuthorityUid=profile ? account.uid : '';
     if (profile && loggedUser && cleanCPF(loggedUser.cpf)===cpf && (!loggedUser.uid || loggedUser.uid===account.uid)) {
-        verifiedLoginIdentity={cpf,uid:account.uid};
+        if (verifiedLoginIdentity?.cpf !== cpf || verifiedLoginIdentity?.uid !== account.uid) {
+            verifiedLoginIdentity={cpf,uid:account.uid};
+        }
         if (!window.dhndMaintenance?.confirmOpenSession?.() && navigator.onLine!==false) void window.dhndMaintenance?.refreshIdentity?.();
     }
 }
@@ -1328,6 +1325,9 @@ async function saveRosterChanges(options) {
     };
     const uid = auth?.currentUser?.uid || '';
     const cpf = loggedUser ? cleanCPF(loggedUser.cpf) : '';
+    const adminCanSave = () => !options.requireSuperAdmin ||
+        (uid && isSuperAdmin(loggedUser) && getAuthenticatedProfileAccount(loggedUser)?.uid === uid);
+    if (!adminCanSave()) return fail('APENAS O SUPER ADM PODE INSCREVER OUTRO ATLETA.');
     if (!database || !maintenanceAllowsApp() || (typeof maintenanceOnlineReady==='function' && !maintenanceOnlineReady()) || DB_KEY.includes('archive') || !rosterReady() || (!uid && !cpf)) {
         rejectLocalEdits();
         return fail('AGUARDE O FIREBASE ATUALIZAR OS CADASTROS ANTES DE SALVAR.');
@@ -1341,12 +1341,18 @@ async function saveRosterChanges(options) {
     }
     if (!plan.changes.length && !plan.create && !plan.remove && !plan.restore) return true;
     const sameSession = () => DB_KEY === root && maintenanceAllowsApp() && (typeof maintenanceOnlineReady!=='function' || maintenanceOnlineReady()) && rosterConnected && navigator.onLine !== false &&
-        (uid ? auth?.currentUser?.uid === uid : !auth?.currentUser && loggedUser && cleanCPF(loggedUser.cpf) === cpf);
+        (uid ? auth?.currentUser?.uid === uid : !auth?.currentUser && loggedUser && cleanCPF(loggedUser.cpf) === cpf) &&
+        adminCanSave();
     try {
         // Carrega o nó no SDK antes da transação, que pode começar sem dados locais.
         await awaitWithTimeout(ref.get(), 12000, 'roster/read-timeout', 'Cadastro ainda não sincronizado');
         if (!sameSession()) throw new Error('Sessão ou conexão mudou');
-        const transaction = ref.transaction(current => sameSession() ? window.DHNDRoster.apply(current, plan) : undefined, undefined, false);
+        const transaction = ref.transaction(current => {
+            if (!sameSession()) return;
+            if (options.requireSuperAdmin &&
+                (!manualRegistrationEvent(options.openEventId) || !isSuperAdmin(selectAuthenticatedProfile(current, cpf, uid).user))) return;
+            return window.DHNDRoster.apply(current, plan);
+        }, undefined, false);
         const result = await awaitWithTimeout(transaction, 20000, 'roster/write-timeout', 'Gravação ainda sem confirmação');
         if (!result.committed) {
             if (DB_KEY === root) {
@@ -1355,7 +1361,13 @@ async function saveRosterChanges(options) {
             }
             return fail('O CADASTRO MUDOU EM OUTRO DISPOSITIVO. CONFIRA A LISTA ATUALIZADA ANTES DE TENTAR NOVAMENTE.');
         }
-        return sameSession();
+        if (!sameSession()) return false;
+        if (options.edit) {
+            replaceRoster(result.snapshot.val());
+            cacheDatabase();
+            refreshCurrentView();
+        }
+        return true;
     } catch (error) {
         if (DB_KEY === root) {
             rejectLocalEdits();
@@ -1440,10 +1452,18 @@ if (auth) auth.onAuthStateChanged(() => {
     else if (rosterConnected) void confirmRosterFromFirebase();
 });
 
+function sessionProfileForStorage(profile) {
+    const safe = {...profile};
+    for (const field of ['pass', 'password', 'senha', 'temporaryPassword', 'temporaryCode', 'recoveryKey', 'resetCode']) {
+        delete safe[field];
+    }
+    return safe;
+}
+
 function updateSessionStorage() {
     try {
         const store = localStorage.getItem(SESS_KEY) ? localStorage : sessionStorage;
-        store.setItem(SESS_KEY, JSON.stringify(loggedUser));
+        store.setItem(SESS_KEY, JSON.stringify(sessionProfileForStorage(loggedUser)));
     } catch (_) {}
 }
 
@@ -1908,7 +1928,7 @@ document.addEventListener("DOMContentLoaded", function() {
         try {
             const {user, remember} = maintenanceSavedSession;
             // Garante que a configuração base exista antes de montar a tela
-            if(!db.config) db.config = { phone: '', rerunPass: 'admin123', allowAllIDs: false, categories: DEFAULT_CATS };
+            if(!db.config) db.config = { phone: '', rerunPass: '', allowAllIDs: false, categories: DEFAULT_CATS };
             if(db.users && !Array.isArray(db.users)) db.users = Object.values(db.users);
             if(db.users) db.users = db.users.filter(x => x !== null && x !== undefined);
             const uid = auth?.currentUser?.uid || user.uid;
@@ -2070,16 +2090,21 @@ function mostrarLoginInicial() {
     document.getElementById('lbl-season-year').innerText = SYSTEM_YEAR;
     trocarTela(temporaryPasswordSetup ? 'password-setup' : showPendingRegistrationForm() ? 'cadastro' : 'login');
 }
-window.togglePass = function(id) { const input = document.getElementById(id); const icon = input.nextElementSibling;
-if (input.type === "password") { input.type = "text"; icon.classList.remove("fa-eye"); icon.classList.add("fa-eye-slash"); } else { input.type = "password"; icon.classList.remove("fa-eye-slash"); icon.classList.add("fa-eye"); } };
+window.togglePass = function(id) {
+    const input = document.getElementById(id);
+    const icon = input.nextElementSibling;
+    const visible = input.type === 'password';
+    input.type = visible ? 'text' : 'password';
+    icon.classList.toggle('fa-eye', !visible);
+    icon.classList.toggle('fa-eye-slash', visible);
+    if (icon.matches('button')) icon.setAttribute('aria-label', visible ? 'Ocultar senha' : 'Mostrar senha');
+};
 
 // ==========================================================
 // 7. SISTEMA DE LOGIN, CADASTRO E CONTAS
 // ==========================================================
 let loginInProgress = false;
 let verifiedLoginIdentity = null;
-const cachedCodeToggle = document.getElementById('btn-login-code-mode');
-if (cachedCodeToggle) cachedCodeToggle.hidden = true;
 
 async function requestTemporaryPasswordReset(cpf, code) {
     const url = 'https://us-central1-' + firebaseConfig.projectId + '.cloudfunctions.net/redeemAthleteTemporaryLogin';
@@ -2117,12 +2142,14 @@ let temporaryPasswordSaving = false;
 function openTemporaryPasswordSetup(recovery) {
     temporaryPasswordSetup = recovery;
     document.getElementById('login-pass').value = '';
+    document.getElementById('setup-cpf-ending').textContent = 'CPF do atleta, final ' + recovery.cpf.slice(-4) + '. ';
     trocarTela('password-setup');
     document.getElementById('setup-new-pass').focus();
 }
 
 function clearTemporaryPasswordSetup() {
     temporaryPasswordSetup = null;
+    document.getElementById('setup-cpf-ending').textContent = '';
     document.getElementById('setup-new-pass').value = '';
     document.getElementById('setup-confirm-pass').value = '';
 }
@@ -2199,13 +2226,15 @@ window.fazerLogin = async function() {
     const cpf = cleanCPF(document.getElementById('login-cpf').value);
     const password = document.getElementById('login-pass').value;
     const code = password.trim();
+    const isRecoveryKey = /^CHAVE-[A-Za-z0-9_-]{22}$/.test(code);
+    const canBeRecoveryCode = isRecoveryKey || /^(?:\d{6}|DHND-[A-Za-z0-9_-]{22})$/.test(code);
     const remember = document.getElementById('login-remember').checked;
     if (!/^\d{11}$/.test(cpf)) {
         toast('INFORME UM CPF COM 11 DÍGITOS.', 'error');
         return false;
     }
     if (!password) {
-        toast('INFORME SUA SENHA.', 'error');
+        toast('INFORME SUA SENHA, CÓDIGO TEMPORÁRIO OU CHAVE.', 'error');
         return false;
     }
 
@@ -2255,23 +2284,32 @@ window.fazerLogin = async function() {
         try {
             await auth.signInWithEmailAndPassword(email, authPassword);
         } catch (error) {
-            if (!credentialError(error) || !/^(?:\d{6}|DHND-[A-Za-z0-9_-]{22})$/.test(code)) return reportAuthError(error);
+            // Uma senha de seis dígitos continua funcionando. O serviço de recuperação
+            // aplica seu próprio limite e valida o código mesmo se o login estiver limitado.
+            if (!canBeRecoveryCode || (!credentialError(error) && error?.code !== 'auth/too-many-requests')) {
+                return reportAuthError(error);
+            }
             try {
                 const data = await requestTemporaryPasswordReset(cpf, code);
                 openTemporaryPasswordSetup({cpf, remember, resetCode:data.resetCode, uid:data.uid});
                 return true;
             } catch (recoveryError) {
                 if (recoveryError?.code === 'functions/permission-denied') {
-                    toast('CPF, SENHA OU CÓDIGO INVÁLIDOS. O CÓDIGO TEMPORÁRIO É VÁLIDO POR 5 MINUTOS E SÓ PODE SER USADO UMA VEZ.', 'error');
+                    if (error?.code === 'auth/too-many-requests') return reportAuthError(error);
+                    toast(isRecoveryKey
+                        ? 'CHAVE INVÁLIDA OU JÁ USADA. CONFIRA O CPF OU FALE COM O SUPORTE.'
+                        : 'CPF, SENHA OU CÓDIGO INVÁLIDOS. O CÓDIGO TEMPORÁRIO É VÁLIDO POR 5 MINUTOS E SÓ PODE SER USADO UMA VEZ.', 'error');
                     return false;
                 }
                 toast(recoveryError?.code === 'functions/resource-exhausted'
-                    ? 'AGUARDE UM POUCO E TENTE O CÓDIGO NOVAMENTE.'
-                    : 'NÃO FOI POSSÍVEL VALIDAR O CÓDIGO TEMPORÁRIO. VERIFIQUE A CONEXÃO E TENTE NOVAMENTE.', 'error');
+                    ? 'MUITAS TENTATIVAS DE RECUPERAÇÃO. AGUARDE UM POUCO ANTES DE TENTAR NOVAMENTE.'
+                    : 'NÃO FOI POSSÍVEL VALIDAR A RECUPERAÇÃO AGORA. CONFIRA A CONEXÃO OU FALE COM O SUPORTE.', 'error');
                 return false;
             }
         }
-        return await finishLogin(cpf, remember);
+        const signedIn = await finishLogin(cpf, remember);
+        if (signedIn) document.getElementById('login-pass').value = '';
+        return signedIn;
     } catch (_) {
         toast('LOGIN VALIDADO, MAS NÃO FOI POSSÍVEL ABRIR O APP. TENTE NOVAMENTE.', 'error');
         return false;
@@ -2281,19 +2319,18 @@ window.fazerLogin = async function() {
     }
 };
 
-// Legacy profiles without a Firebase UID stay pending until their ownership is
-// verified. Keep only the already authorized Super ADM account operational.
-const LEGACY_SUPER_ADMIN_UID = 'tDeADU7gVwgJHGmWdylwXa28p833';
-const LEGACY_SUPER_ADMIN_CPF = '08327632418';
-function selectAuthenticatedProfile(users, cpf, uid) {
+// Um cadastro administrativo anterior ao vínculo requer confirmação privada do Firebase nesta sessão.
+function selectAuthenticatedProfile(users, cpf, uid, legacyAdminVerified =
+    verifiedLoginIdentity?.legacyAdmin === true && verifiedLoginIdentity.uid === uid && verifiedLoginIdentity.cpf === cpf) {
     const candidates = Object.values(users || {}).filter(entry => entry && cleanCPF(entry.cpf) === cpf);
-    const matches = candidates.filter(entry => entry.uid === uid);
+    const matches = uid ? candidates.filter(entry => entry.uid === uid) : [];
     if (matches.length === 1) return {user:matches[0], code:''};
     if (matches.length > 1) return {user:null, code:'profile/duplicate'};
     if (candidates.length === 1 && !candidates[0].uid) {
-        const superAdmin = uid === LEGACY_SUPER_ADMIN_UID && cpf === LEGACY_SUPER_ADMIN_CPF &&
-            candidates[0].role === 'ADMIN';
-        return superAdmin ? {user:candidates[0], code:''} : {user:null, code:'profile/pending'};
+        if (uid && candidates[0].role === 'ADMIN') {
+            return legacyAdminVerified ? {user:candidates[0], code:''} : {user:null, code:'profile/admin-pending'};
+        }
+        return {user:null, code:'profile/pending'};
     }
     return {user:null, code:candidates.length ? 'profile/conflict' : 'profile/missing'};
 }
@@ -2453,6 +2490,7 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
     }
     const root = loginProfileRoot();
     let result = {user:null, code:'profile/missing'};
+    let legacyAdmin = false;
     // A local roster can be edited in the browser; every new login must confirm
     // the UID binding against the server before granting a profile.
     if (!result.user) {
@@ -2469,7 +2507,18 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
                 return response.json();
             }), 16000, 'profile/timeout', 'Tempo de leitura esgotado');
             if (!sameSession()) return false;
-            result = selectAuthenticatedProfile(users, cpfClean, uid);
+            result = selectAuthenticatedProfile(users, cpfClean, uid, false);
+            if (result.code === 'profile/admin-pending') {
+                // A leitura das configurações privadas já exige autorização administrativa no Firebase.
+                try {
+                    await window.dhndMaintenance.getPolicy();
+                    if (!sameSession()) return false;
+                    result = selectAuthenticatedProfile(users, cpfClean, uid, true);
+                    legacyAdmin = Boolean(result.user);
+                } catch (_) {
+                    result = {user:null, code:'profile/pending'};
+                }
+            }
             if (result.user && DB_KEY===root && typeof recordOfflineRoster==='function' && typeof replaceRoster==='function') {
                 // This read was authenticated, uncached, and tied to the same Firebase account.
                 // Reuse the confirmed roster to prepare offline admission immediately.
@@ -2510,7 +2559,7 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
         return false;
     }
     if (!sameSession()) return false;
-    verifiedLoginIdentity = {cpf:cpfClean, uid};
+    verifiedLoginIdentity = {cpf:cpfClean, uid, legacyAdmin};
     executeLogin(result.user, remember, isRestoring);
     return true;
 }
@@ -2520,7 +2569,7 @@ try {
     const preferred = remember ? localStorage : sessionStorage;
     const other = remember ? sessionStorage : localStorage;
     other.removeItem(SESS_KEY);
-    preferred.setItem(SESS_KEY, JSON.stringify(user));
+    preferred.setItem(SESS_KEY, JSON.stringify(sessionProfileForStorage(user)));
 } catch (_) {
     // O login continua válido nesta aba mesmo se o navegador não puder salvar a sessão.
 }
@@ -2658,42 +2707,6 @@ window.cadastrar = async function() {
     }
 };
 
-window.abrirModalRecovery = function() {
-    document.getElementById('rec-support').href = document.getElementById('btn-support-login').href;
-    document.getElementById('rec-cpf').value = document.getElementById('login-cpf').value;
-    document.getElementById('rec-recovery-key').value = '';
-    openModal('modal-recovery');
-};
-
-window.fecharRecuperacao = function() {
-    if (document.getElementById('btn-recover-key').disabled) return;
-    document.getElementById('rec-recovery-key').value = '';
-    fecharModal('modal-recovery');
-};
-
-window.recuperarComChave = async function() {
-    const cpf = cleanCPF(document.getElementById('rec-cpf').value);
-    const input = document.getElementById('rec-recovery-key');
-    const code = input.value.trim();
-    const button = document.getElementById('btn-recover-key');
-    if (loginInProgress || button.disabled) return;
-    if (!/^\d{11}$/.test(cpf) || !/^CHAVE-[A-Za-z0-9_-]{22}$/.test(code)) {
-        return toast('CONFIRA O CPF E A CHAVE DE RECUPERAÇÃO GERADA NO PERFIL.', 'error');
-    }
-    button.disabled = true;
-    try {
-        const data = await requestTemporaryPasswordReset(cpf, code);
-        input.value = '';
-        fecharModal('modal-recovery');
-        openTemporaryPasswordSetup({cpf, remember:document.getElementById('login-remember').checked, resetCode:data.resetCode, uid:data.uid});
-    } catch (error) {
-        toast(error?.code === 'functions/permission-denied'
-            ? 'CHAVE INVÁLIDA OU JÁ USADA. CONFIRA OS DADOS OU FALE COM O SUPORTE.'
-            : 'NÃO FOI POSSÍVEL VALIDAR A CHAVE. VERIFIQUE A CONEXÃO.', 'error');
-    } finally {
-        button.disabled = false;
-    }
-};
 function initApp(isRestoring = false) {
     if (!maintenanceAllowsApp()) { window.dhndMaintenance.refreshIdentity(); return; }
     maintenanceAppOpened = true; 
@@ -2704,18 +2717,7 @@ function initApp(isRestoring = false) {
     trocarTela('app');
     const btnAdm = document.getElementById('btn-adm');
 
-const cpfLogado = loggedUser
-    ? cleanCPF(loggedUser.cpf)
-    : '';
-
-const usuarioTemAcessoAdm =
-    !!loggedUser &&
-    (
-        cpfLogado === "08327632418" ||
-        isSuperAdmin(loggedUser) ||
-        loggedUser.role === 'ADMIN' ||
-        loggedUser.role === 'ORGANIZER'
-    );
+const usuarioTemAcessoAdm = isSuperAdmin(loggedUser) || loggedUser?.role === 'ORGANIZER';
 
 if (btnAdm) {
     btnAdm.style.display =
@@ -3336,7 +3338,7 @@ window.verDetalhesEvento = function(id) {
     } if(e.hasQualify && e.qPoints) { html += `<div style="grid-column:span 5; font-size:10px; font-weight:bold; margin-top:10px; margin-bottom:5px; color:#d65a00; border-bottom:1px solid #ddd;">PONTUAÇÃO QUALIFY</div>`;
     html += e.qPoints.map((p, i) => `<div style="background:#fff7ed; padding:5px; text-align:center; font-size:10px; border-radius:4px; border:1px solid #fed7aa;"><b>${i+1}º</b><br>${p}</div>`).join(''); } } ptsDiv.innerHTML = html;
     } const galDiv = document.getElementById('det-evt-gallery-area'); const galScroll = document.getElementById('det-evt-gallery-scroll'); if(galDiv && galScroll) { if(e.gallery && e.gallery.length > 0) { galDiv.style.display = 'block';
-    currentGalleryList = e.gallery; galScroll.innerHTML = e.gallery.map((img, idx) => `<img src="${img}" class="gallery-scroll-item" onclick="openGalleryViewer(${idx})">`).join(''); } else { galDiv.style.display = 'none';
+    currentGalleryList = e.gallery; galScroll.innerHTML = e.gallery.map((img, idx) => `<img src="${escapeRegistrationOption(img)}" class="gallery-scroll-item" width="120" height="120" loading="lazy" decoding="async" alt="Foto ${idx + 1} da etapa" onclick="openGalleryViewer(${idx})">`).join(''); } else { galDiv.style.display = 'none';
     } } openModal('modal-event-details'); 
 };
 
@@ -4882,7 +4884,7 @@ if (inscricoesEncerradas) {
     extraBtnHtml = "";
 }
 
-let imgHtml = e.img ? `<img src="${e.img}" class="evt-img-standard">` : `<div class="evt-img-placeholder">SEM FOTO</div>`; let html = `${getBadgeHtml(e)}${imgHtml}<div class="event-body">`;
+let imgHtml = e.img ? `<img src="${escapeRegistrationOption(e.img)}" class="evt-img-standard" alt="" loading="${isHighlight ? 'eager' : 'lazy'}" decoding="async">` : `<div class="evt-img-placeholder">SEM FOTO</div>`; let html = `${getBadgeHtml(e)}${imgHtml}<div class="event-body">`;
             let wppBtn = e.wpp ? `<button onclick="openWhatsApp('${e.wpp}', 'Dúvida ${e.t}')" style="border:none; background:none; color:#25D366; font-size:18px; cursor:pointer;"><i class="fab fa-whatsapp"></i></button>` : '';
             const mapsLink = getEventMapsLink(e);
             const eventLinks = mapsLink || wppBtn ? `<div style="display:flex; align-items:center; gap:12px; flex-shrink:0; margin-left:8px;">${mapsLink}${wppBtn}</div>` : '';
@@ -6170,7 +6172,7 @@ window.openAdmSection = function(sec) {
     if(sec === 'config-global') {
         window.DHNDMaintenanceAdmin.mount({controller:window.dhndMaintenance, container:'adm-maintenance-panel', users:()=>db.users || []}); 
         document.getElementById('adm-cfg-phone').value = db.config.phone || ''; 
-        document.getElementById('adm-cfg-rerun-pass').value = db.config.rerunPass || 'admin123'; 
+        document.getElementById('adm-cfg-rerun-pass').value = db.config.rerunPass || '';
         document
     .getElementById('adm-cfg-allow-ids')
     .checked =
@@ -6184,7 +6186,7 @@ window.openAdmSection = function(sec) {
 
     // ABRE A TELA DO ADM DO X1 E PUXA OS DADOS DO PIX
     if(sec === 'x1-admin') {
-        if(document.getElementById('adm-x1-pix-key')) document.getElementById('adm-x1-pix-key').value = db.config.pixKeyX1 || '81995005317';
+        if(document.getElementById('adm-x1-pix-key')) document.getElementById('adm-x1-pix-key').value = db.config.pixKeyX1 || '';
         if(document.getElementById('adm-x1-pix-name')) document.getElementById('adm-x1-pix-name').value = db.config.pixNameX1 || '';
         window.renderAdmX1List();
     }
@@ -6697,7 +6699,7 @@ window.renderAdmCategories = function() {
 window.saveGlobalConfig = function(){ 
     if(!isSuperAdmin(loggedUser)) return toast("APENAS ADMIN", "error"); 
     db.config.phone = document.getElementById('adm-cfg-phone').value; 
-    db.config.rerunPass = document.getElementById('adm-cfg-rerun-pass').value || 'admin123'; 
+    db.config.rerunPass = document.getElementById('adm-cfg-rerun-pass').value;
     const liberarGeral =
     document
         .getElementById('adm-cfg-allow-ids')
@@ -7182,21 +7184,22 @@ window.delEvent = function(id) {
 // ==========================================================
 // 12. ORGANIZAÇÃO, MEMBROS DA EQUIPE E EXPORTAÇÕES
 // ==========================================================
-window.demoteOrg = function(cpf) { 
-    if(!isSuperAdmin(loggedUser)) return toast("Apenas Super Admin pode remover", "error");
-    const clean = cleanCPF(cpf); if(clean === "08327632418" || clean === "00000000000") { return showConfirm("AÇÃO BLOQUEADA", "Este usuário é o Administrador Master do sistema e não pode ser removido da equipe.", '<i class="fas fa-shield-alt" style="color:var(--pe-blue)"></i>', null); }
-    const idx = db.users.findIndex(x => x.cpf === cpf);
-    if(idx > -1) { const userName = db.users[idx].nome || "este organizador";
-    showConfirm("REMOVER DA EQUIPE?", `Tem certeza que deseja remover <b>${userName}</b> do painel de organização? Ele(a) perderá os acessos administrativos.`, '<i class="fas fa-user-times" style="color:var(--pe-red)"></i>', async confirmed => {
+window.demoteOrg = function(cpf) {
+    if (!isSuperAdmin(loggedUser)) return toast('APENAS SUPER ADM PODE REMOVER.', 'error');
+    const organizer = findRegistrationAthlete(cpf);
+    if (!organizer) return toast('ATLETA NÃO ENCONTRADO.', 'error');
+    if (organizer.role !== 'ORGANIZER') return toast('ESTA AÇÃO É EXCLUSIVA PARA ORGANIZADORES.', 'error');
+    const name = escapeRegistrationOption(organizer.nome || 'este organizador');
+    showConfirm('REMOVER DA EQUIPE?', `Tem certeza que deseja remover <b>${name}</b> do painel de organização? Ele(a) perderá os acessos administrativos.`, '<i class="fas fa-user-times" style="color:var(--pe-red)"></i>', async confirmed => {
         if (!confirmed || !isSuperAdmin(loggedUser)) return;
-        const profile = db.users.find(user => user.cpf === cpf);
-        if (!profile) return toast('ATLETA NÃO ENCONTRADO.', 'error');
+        const profile = findRegistrationAthlete(cpf);
+        if (!profile || profile.role !== 'ORGANIZER') return toast('O ACESSO DO ORGANIZADOR MUDOU. CONFIRA A LISTA.', 'error');
         profile.role = 'USER';
         if (!await saveDB('users')) return;
-        window.logAction(`Removeu o acesso de Organizador de: ${userName} (CPF: ${cpf})`);
+        window.logAction('Removeu o acesso de organizador de ' + name);
         renderOrgList();
         toast('REMOVIDO DA ORGANIZAÇÃO');
-    }); } 
+    });
 };
 
 window.renderOrgList = function() { 
@@ -8479,7 +8482,7 @@ window.addResult = function() {
         showConfirm("SUBSTITUIR TEMPO?", "ATENÇÃO: Este atleta já possui um tempo lançado nesta descida. Deseja SUBSTITUIR pelo novo tempo?", '<i class="fas fa-history" style="color:var(--pe-blue)"></i>', function(res) { 
             if(res) { 
                 if(!isSuperAdmin(loggedUser)) { 
-                    showPrompt("AUTORIZAÇÃO NECESSÁRIA", "Digite a Senha Master para substituir este tempo:", function(pwd) { if(pwd === db.config.rerunPass) performSave(existingIndex); else toast("SENHA INCORRETA", "error"); }); 
+                    showPrompt("AUTORIZAÇÃO NECESSÁRIA", "Digite a Senha Master para substituir este tempo:", function(pwd) { if(matchesTimingMasterPassword(pwd)) performSave(existingIndex); else toast("SENHA INCORRETA", "error"); });
                 } else { performSave(existingIndex); } 
             } 
         });
@@ -8520,7 +8523,7 @@ window.addResultDNF = function() {
             
             if (existingIndex > -1 && editIdxInput === "") { 
                 if(!isSuperAdmin(loggedUser)) { 
-                    showPrompt("AUTORIZAÇÃO NECESSÁRIA", "Atleta já tem tempo. Digite a Senha Master para substituir por DNF:", function(pwd) { if(pwd === db.config.rerunPass) performSave(existingIndex); else toast("SENHA INCORRETA", "error"); }); 
+                    showPrompt("AUTORIZAÇÃO NECESSÁRIA", "Atleta já tem tempo. Digite a Senha Master para substituir por DNF:", function(pwd) { if(matchesTimingMasterPassword(pwd)) performSave(existingIndex); else toast("SENHA INCORRETA", "error"); });
                 } else { performSave(existingIndex); } 
             } else { performSave(existingIndex); } 
         }
@@ -8549,7 +8552,7 @@ window.editRes = function(index) {
     setAndSave('adm-res-num', t.num || "");
 
     setAndSave('adm-res-idx-edit', index); document.getElementById('btn-save-res').innerText = "SALVAR ALTERAÇÃO"; document.getElementById('btn-cancel-res').style.display = 'block'; };
-    if(!isSuperAdmin(loggedUser)) { showPrompt("AUTORIZAÇÃO NECESSÁRIA", "Digite a Senha Master para editar este tempo:", function(pwd) { if(pwd === db.config.rerunPass) execEdit(); else toast("SENHA INCORRETA", "error"); });
+    if(!isSuperAdmin(loggedUser)) { showPrompt("AUTORIZAÇÃO NECESSÁRIA", "Digite a Senha Master para editar este tempo:", function(pwd) { if(matchesTimingMasterPassword(pwd)) execEdit(); else toast("SENHA INCORRETA", "error"); });
     } else { execEdit(); }
 };
 
@@ -8828,8 +8831,7 @@ window.deleteRes = function(index) {
             function(pwd) {
 
                 if (
-                    pwd ===
-                    db.config.rerunPass
+                    matchesTimingMasterPassword(pwd)
                 ) {
 
                     execDelete();
@@ -9050,7 +9052,7 @@ function gatherAndPushData(win) {
     if (activeCategories.length === 0) activeCategories = ["GERAL"];
     
     if (win && win.receiveData) { 
-        win.receiveData(liveDataArray, activeCategories, db.config.rerunPass || "admin123", DB_KEY, evtId);
+        win.receiveData(liveDataArray, activeCategories, db.config?.rerunPass || null, DB_KEY, evtId);
     }
 }
 
@@ -9108,10 +9110,143 @@ if(restoredDb && Array.isArray(restoredDb.users)) { showConfirm("RESTAURAR DADOS
 // ==========================================================
 // FUNÇÕES DE GERENCIAMENTO DE INSCRIÇÕES E STATUS
 // ==========================================================
+let manualRegistrationSaving = false;
+
+function manualRegistrationAccount() {
+    return !DB_KEY.includes('archive') && isSuperAdmin(loggedUser) ? getAuthenticatedProfileAccount(loggedUser) : null;
+}
+
+function manualRegistrationEvent(id) {
+    return getSeasonEvents().find(event => String(event.id) === id && !inscricoesEstaoEncerradas(event));
+}
+
+function manualRegistrationCatalog(event) {
+    return event.type === 'NON_OFFICIAL' ? nonOfficialRegistrationCategories(event) : officialExtraRegistrationCategories(event);
+}
+
+function manualRegistrationChoices(event, athlete, catalog = manualRegistrationCatalog(event)) {
+    const entries = (athlete.inscricoes || []).filter(item => String(item.id) === String(event.id));
+    if (entries.length >= 3) return [];
+    const used = new Set(entries.map(item => registrationCategoryName(item.extraCat || athlete.cat)));
+    const choices = catalog.filter(category => !used.has(category.name))
+        .map(category => ({value:'categoria:' + category.name, label:category.name, extraCat:window.normalizeCatName(category.name)}));
+    if (event.type !== 'NON_OFFICIAL' && typeof athlete.cat === 'string' && athlete.cat.trim() && !entries.some(item => !item.extraCat) &&
+        !used.has(registrationCategoryName(athlete.cat)) &&
+        window.isCarteirinhaLiberada(athlete)) {
+        choices.unshift({value:'principal', label:athlete.cat + ' (principal)', extraCat:null});
+    }
+    return choices;
+}
+
+function findRegistrationAthlete(cpf) {
+    cpf = cleanCPF(cpf);
+    if (!/^\d{11}$/.test(cpf)) return null;
+    const matches = db.users.filter(user => cleanCPF(user.cpf) === cpf);
+    return matches.length === 1 ? matches[0] : null;
+}
+
+window.listarCategoriasInscricaoAdm = function() {
+    const modal = document.getElementById('modal-adm-registration');
+    const event = manualRegistrationEvent(modal.dataset.eventId);
+    const athlete = findRegistrationAthlete(document.getElementById('adm-registration-athlete').value);
+    const select = document.getElementById('adm-registration-category');
+    const choices = manualRegistrationAccount() && event && athlete ? manualRegistrationChoices(event, athlete) : [];
+    select.replaceChildren(...choices.map(choice => new Option(choice.label, choice.value)));
+    select.disabled = !choices.length;
+    document.getElementById('adm-registration-submit').disabled = !choices.length || manualRegistrationSaving;
+};
+
+window.listarAtletasInscricaoAdm = function() {
+    const modal = document.getElementById('modal-adm-registration');
+    const event = manualRegistrationEvent(modal.dataset.eventId);
+    const select = document.getElementById('adm-registration-athlete');
+    const previous = select.value;
+    const search = document.getElementById('adm-registration-search').value.trim();
+    const comparable = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const name = comparable(search);
+    const digits = /^[\d .-]+$/.test(search) ? cleanCPF(search) : '';
+    const candidates = [];
+    if (manualRegistrationAccount() && event && rosterReady()) {
+        const catalog = manualRegistrationCatalog(event);
+        const byCpf = new Map();
+        for (const user of db.users) {
+            const cpf = cleanCPF(user.cpf);
+            if (/^\d{11}$/.test(cpf)) byCpf.set(cpf, byCpf.has(cpf) ? null : user);
+        }
+        for (const [cpf, athlete] of byCpf) {
+            if (!athlete?.nome || (name && !comparable(athlete.nome).includes(name) && !(digits && cpf.includes(digits)))) continue;
+            if (manualRegistrationChoices(event, athlete, catalog).length) candidates.push({athlete, cpf});
+        }
+        candidates.sort((a, b) => a.athlete.nome.localeCompare(b.athlete.nome, 'pt-BR'));
+    }
+    const placeholder = candidates.length ? 'SELECIONE O ATLETA' : 'NENHUM ATLETA DISPONÍVEL';
+    select.replaceChildren(new Option(placeholder, ''), ...candidates.map(({athlete, cpf}) =>
+        new Option([athlete.nome, athlete.city, 'CPF final ' + cpf.slice(-4)].filter(Boolean).join(' · '), cpf)));
+    if (candidates.some(candidate => candidate.cpf === previous)) select.value = previous;
+    window.listarCategoriasInscricaoAdm();
+};
+
+window.abrirInscricaoAdministrativa = function() {
+    if (manualRegistrationSaving || !manualRegistrationAccount()) return;
+    if (!maintenanceOnlineReady() || !rosterReady()) return toast('AGUARDE A CONFIRMAÇÃO DOS CADASTROS PELO FIREBASE.', 'error');
+    const eventSelect = document.getElementById('fin-evt-select');
+    const event = manualRegistrationEvent(eventSelect.value);
+    if (!event) {
+        eventSelect.focus();
+        return toast('SELECIONE UMA ETAPA COM INSCRIÇÕES ABERTAS.', 'error');
+    }
+    const modal = document.getElementById('modal-adm-registration');
+    modal.dataset.eventId = String(event.id);
+    document.getElementById('adm-registration-event').textContent = event.t;
+    document.getElementById('adm-registration-search').value = '';
+    document.getElementById('adm-registration-athlete').replaceChildren();
+    window.listarAtletasInscricaoAdm();
+    openModal(modal.id);
+};
+
+window.salvarInscricaoAdministrativa = async function() {
+    if (manualRegistrationSaving || !manualRegistrationAccount()) return false;
+    if (!maintenanceOnlineReady() || !rosterReady()) {
+        toast('AGUARDE A CONFIRMAÇÃO DOS CADASTROS PELO FIREBASE.', 'error');
+        return false;
+    }
+    const modal = document.getElementById('modal-adm-registration');
+    const event = manualRegistrationEvent(modal.dataset.eventId);
+    const athlete = findRegistrationAthlete(document.getElementById('adm-registration-athlete').value);
+    const selected = document.getElementById('adm-registration-category').value;
+    const choice = event && athlete && manualRegistrationChoices(event, athlete).find(option => option.value === selected);
+    if (!choice) {
+        window.listarAtletasInscricaoAdm();
+        toast('A ETAPA, O ATLETA OU A CATEGORIA MUDOU. CONFIRA A SELEÇÃO.', 'error');
+        return false;
+    }
+    const submit = document.getElementById('adm-registration-submit');
+    const close = document.getElementById('adm-registration-close');
+    submit.disabled = close.disabled = manualRegistrationSaving = true;
+    try {
+        const entry = {id:event.id, status:'PENDENTE', date:new Date().toISOString(), extraCat:choice.extraCat};
+        const saved = await saveDB('users', {
+            requireSuperAdmin:true, openEventId:String(event.id),
+            edit:{user:athlete, fields:{inscricoes:[...(athlete.inscricoes || []), entry]}}
+        });
+        if (!saved) return false;
+        window.logAction('Inscreveu ' + escapeRegistrationOption(athlete.nome) + ' na etapa ' + escapeRegistrationOption(event.id));
+        fecharModal(modal.id);
+        toast('INSCRIÇÃO PENDENTE REGISTRADA.');
+        return true;
+    } finally {
+        manualRegistrationSaving = false;
+        close.disabled = false;
+        window.listarAtletasInscricaoAdm();
+    }
+};
+
 window.renderInscriptions = function() {
     const evtId = document.getElementById('fin-evt-select').value;
     const listContainer = document.getElementById('fin-list-container');
     if (!listContainer) return;
+    const manualButton = document.getElementById('btn-adm-manual-registration');
+    if (manualButton) manualButton.hidden = !manualRegistrationAccount();
     
     if (!evtId || evtId === "") {
         listContainer.innerHTML = '<div style="padding:15px; text-align:center; color:#999;">Selecione um evento acima.</div>';
@@ -9134,20 +9269,15 @@ window.renderInscriptions = function() {
                     let evtObj = db.events.find(e => String(e.id) === String(i.id));
                     if(evtObj) {
                         let catNome = window.normalizeCatName(i.extraCat || u.cat);
-                        let valStr = evtObj.val || "0";
+                        let valStr = String(evtObj.val || '0');
+                        const categoryPrice = String(evtObj.extraVals?.[catNome] ?? '').trim();
                         
                         if (evtObj.type === 'NON_OFFICIAL') {
                             let cleanCat = catNome.replace(" (EXTRA)", "");
-                            if (evtObj.extraVals && evtObj.extraVals[catNome] && evtObj.extraVals[catNome].trim() !== "") {
-                                valStr = evtObj.extraVals[catNome];
-                            } else if (evtObj.extraVals && evtObj.extraVals[cleanCat] && evtObj.extraVals[cleanCat].trim() !== "") {
-                                valStr = evtObj.extraVals[cleanCat];
-                            }
+                            valStr = categoryPrice || String(evtObj.extraVals?.[cleanCat] ?? '').trim() || valStr;
                             catNome = cleanCat;
                         } else {
-                            if (i.extraCat && evtObj.extraVals && evtObj.extraVals[catNome] && evtObj.extraVals[catNome].trim() !== "") {
-                                valStr = evtObj.extraVals[catNome];
-                            }
+                            if (i.extraCat && categoryPrice) valStr = categoryPrice;
                         }
                         
                         let valNum = parseFloat(valStr.replace(',', '.')) || 0;
@@ -9161,7 +9291,7 @@ window.renderInscriptions = function() {
                         }
 
                         inscritos.push({
-                            cpf: u.cpf, nome: u.nome, city: u.city, uf: u.uf || 'PE', cat: catNome,
+                            cpf: String(u.cpf ?? ''), nome: String(u.nome || ''), city: String(u.city || ''), uf: u.uf || 'PE', cat: catNome,
                             status: i.status, evtName: evtObj.t, evtIdInsc: i.id, valDisplay: valStr, 
                             date: i.date || 0, tel: u.tel, placa: getPlacaAtletaEvento(u, i.id, i)
                         });
@@ -9196,7 +9326,9 @@ window.renderInscriptions = function() {
         return;
     }
 
+    const inlineArgs = (...values) => values.map(value => escapeRegistrationOption(JSON.stringify(String(value)))).join(', ');
     listContainer.innerHTML = inscritos.map(a => {
+        const registrationArgs = inlineArgs(a.cpf, a.evtIdInsc, a.cat);
         const isPago = a.status === 'CONFIRMADO';
         const isIsento = a.status === 'ISENTO';
         const isApproved = isPago || isIsento; // Se estiver PAGO ou ISENTO, ele está APROVADO
@@ -9207,39 +9339,39 @@ window.renderInscriptions = function() {
         
         let btnAcao = '';
         if (!isApproved) {
-            btnAcao = `<button class="btn-mini-adm" style="background:#009b3a; flex:1; font-weight:bold; padding:8px 0; margin:0;" onclick="aprovarInscricao('${a.cpf}', '${a.evtIdInsc}', '${a.cat}', this)"><i class="fas fa-check"></i> APROVAR</button>
-                       <button class="btn-mini-adm" style="background:#0284c7; flex:1; font-weight:bold; padding:8px 0; margin:0;" onclick="isentarInscricao('${a.cpf}', '${a.evtIdInsc}', '${a.cat}', this)"><i class="fas fa-handshake"></i> ISENTAR</button>`;
+            btnAcao = `<button class="btn-mini-adm" style="background:#009b3a; flex:1; font-weight:bold; padding:8px 0; margin:0;" onclick="aprovarInscricao(${registrationArgs}, this)"><i class="fas fa-check"></i> APROVAR</button>
+                       <button class="btn-mini-adm" style="background:#0284c7; flex:1; font-weight:bold; padding:8px 0; margin:0;" onclick="isentarInscricao(${registrationArgs}, this)"><i class="fas fa-handshake"></i> ISENTAR</button>`;
         } else {
-            btnAcao = `<button class="btn-mini-adm" style="background:#d65a00; flex:1; font-weight:bold; padding:8px 0; margin:0;" onclick="estornarInscricao('${a.cpf}', '${a.evtIdInsc}', '${a.cat}')"><i class="fas fa-undo"></i> ESTORNAR</button>`;
+            btnAcao = `<button class="btn-mini-adm" style="background:#d65a00; flex:1; font-weight:bold; padding:8px 0; margin:0;" onclick="estornarInscricao(${registrationArgs})"><i class="fas fa-undo"></i> ESTORNAR</button>`;
         }
             
-        const wppBtn = a.tel ? `<button class="btn-mini-adm" style="background:#25D366; width:45px; margin:0;" onclick="openWhatsApp('${a.tel}', 'Olá ${a.nome}, vimos sua inscrição na etapa...')"><i class="fab fa-whatsapp" style="font-size:14px;"></i></button>` : '';
+        const wppBtn = a.tel ? `<button class="btn-mini-adm" style="background:#25D366; width:45px; margin:0;" onclick="openWhatsApp(${inlineArgs(a.tel, 'Olá ' + a.nome + ', vimos sua inscrição na etapa...')})"><i class="fab fa-whatsapp" style="font-size:14px;"></i></button>` : '';
 
         return `
         <div class="adm-card" style="display:flex; flex-direction:column; gap:8px; border: 2px solid ${isApproved ? (isIsento ? '#bae6fd' : '#bbf7d0') : '#cbd5e1'}; padding: 12px; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); background: ${isApproved ? (isIsento ? '#f0f9ff' : '#f0fdf4') : '#ffffff'};">
             <div style="display:flex; justify-content:space-between; align-items:start;">
                 <div>
-                    <div style="font-weight:900; font-size:14px; color:var(--pe-blue); text-transform:uppercase;">${a.nome} <span class="badge-city" style="vertical-align:middle;">${a.city}-${a.uf}</span></div>
+                    <div style="font-weight:900; font-size:14px; color:var(--pe-blue); text-transform:uppercase;">${escapeRegistrationOption(a.nome)} <span class="badge-city" style="vertical-align:middle;">${escapeRegistrationOption(a.city + '-' + a.uf)}</span></div>
                     <div style="margin-top:6px; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                         <span style="background:${bgStatus}; color:${colorStatus}; font-size:10px; padding:3px 6px; border-radius:4px; font-weight:bold; border:1px solid ${borderStatus};"><i class="fas ${iconStatus}"></i> ${lblStatus}</span>
-                        <span class="badge-cat" style="margin:0; ${a.cat.includes('EXTRA') ? 'background:#fffbeb; color:#b45309; border-color:#fde68a;' : ''}">${a.cat}</span>
-                        ${isGeral ? `<span style="background:#e2e8f0; color:#334155; font-size:10px; padding:3px 6px; border-radius:4px; font-weight:bold; border:1px solid #cbd5e1;"><i class="fas fa-flag-checkered"></i> ${a.evtName}</span>` : ''}
+                        <span class="badge-cat" style="margin:0; ${a.cat.includes('EXTRA') ? 'background:#fffbeb; color:#b45309; border-color:#fde68a;' : ''}">${escapeRegistrationOption(a.cat)}</span>
+                        ${isGeral ? `<span style="background:#e2e8f0; color:#334155; font-size:10px; padding:3px 6px; border-radius:4px; font-weight:bold; border:1px solid #cbd5e1;"><i class="fas fa-flag-checkered"></i> ${escapeRegistrationOption(a.evtName)}</span>` : ''}
                     </div>
                 </div>
                 <div style="text-align:right;">
-                    <b style="font-family:monospace; font-size:14px; background:#f1f5f9; padding:4px 6px; border-radius:6px; border:1px solid #e2e8f0; color:#1e293b;">R$ ${a.valDisplay}</b>
+                    <b style="font-family:monospace; font-size:14px; background:#f1f5f9; padding:4px 6px; border-radius:6px; border:1px solid #e2e8f0; color:#1e293b;">R$ ${escapeRegistrationOption(a.valDisplay)}</b>
                     <div style="font-size:10px; color:#64748b; margin-top:4px; font-weight:bold;">${new Date(a.date).toLocaleDateString('pt-BR')}</div>
                 </div>
             </div>
             <div class="adm-placa-row">
                 <label class="adm-placa-label"><i class="fas fa-hashtag"></i> PLACA DO ATLETA</label>
                 <input class="adm-placa-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="${String(a.placa || '').replace(/[^0-9]/g, '')}" placeholder="Ex.: 125" aria-label="Número da placa">
-                <button class="btn-mini-adm adm-placa-save" onclick="salvarPlacaInscricao('${a.cpf}', '${a.evtIdInsc}', this)"><i class="fas fa-save"></i> SALVAR PLACA</button>
+                <button class="btn-mini-adm adm-placa-save" onclick="salvarPlacaInscricao(${inlineArgs(a.cpf, a.evtIdInsc)}, this)"><i class="fas fa-save"></i> SALVAR PLACA</button>
             </div>
             <div style="display:flex; gap:5px; border-top:1px dashed #e2e8f0; padding-top:10px; margin-top:4px;">
                 ${wppBtn}
                 ${btnAcao}
-                <button class="btn-mini-adm" style="background:var(--pe-red); color:white; width:45px; margin:0;" onclick="removerInscricao('${a.cpf}', '${a.evtIdInsc}', '${a.cat}')"><i class="fas fa-trash"></i></button>
+                <button class="btn-mini-adm" style="background:var(--pe-red); color:white; width:45px; margin:0;" onclick="removerInscricao(${registrationArgs})"><i class="fas fa-trash"></i></button>
             </div>
         </div>`;
     }).join('');
@@ -9249,7 +9381,7 @@ window.isentarInscricao = function(cpf, evtId, cat, botaoAcao = null) {
     if (!canManageEvent(evtId)) return toast("SEM PERMISSÃO NESTE EVENTO", "error");
     showConfirm("ISENTAR INSCRIÇÃO?", "Deseja isentar o pagamento e aprovar este atleta?", '<i class="fas fa-handshake" style="color:#0284c7"></i>', async function(res) {
         if(res) {
-            const athlete = db.users.find(user => user.cpf === cpf);
+            const athlete = findRegistrationAthlete(cpf);
             if (athlete?.inscricoes) {
                 const iIdx = athlete.inscricoes.findIndex(i => String(i.id) === String(evtId) && window.normalizeCatName(i.extraCat || athlete.cat).replace(" (EXTRA)", "") === cat.replace(" (EXTRA)", ""));
                 
@@ -9297,7 +9429,7 @@ window.aprovarInscricao = function(cpf, evtId, cat, botaoAcao = null) {
     if (!canManageEvent(evtId)) return toast("SEM PERMISSÃO NESTE EVENTO", "error");
     showConfirm("APROVAR INSCRIÇÃO?", "Confirmar o recebimento do pagamento e liberar o atleta?", '<i class="fas fa-check-circle" style="color:#009b3a"></i>', async function(res) {
         if(res) {
-            const athlete = db.users.find(user => user.cpf === cpf);
+            const athlete = findRegistrationAthlete(cpf);
             if (athlete?.inscricoes) {
                 const iIdx = athlete.inscricoes.findIndex(i => String(i.id) === String(evtId) && window.normalizeCatName(i.extraCat || athlete.cat).replace(" (EXTRA)", "") === cat.replace(" (EXTRA)", ""));
                 
@@ -9338,7 +9470,7 @@ window.estornarInscricao = function(cpf, evtId, cat) {
     if(!isSuperAdmin(loggedUser) && loggedUser.role !== 'ORGANIZER') return toast("SEM PERMISSÃO", "error");
     showConfirm("VOLTAR PARA PENDENTE?", "Deseja remover a confirmação de pagamento deste atleta?", '<i class="fas fa-undo" style="color:#d50000"></i>', async function(res) {
         if(res) {
-            const athlete = db.users.find(user => user.cpf === cpf);
+            const athlete = findRegistrationAthlete(cpf);
             if (athlete?.inscricoes) {
                 const iIdx = athlete.inscricoes.findIndex(i => String(i.id) === String(evtId) && window.normalizeCatName(i.extraCat || athlete.cat).replace(" (EXTRA)", "") === cat.replace(" (EXTRA)", ""));
                 
@@ -9363,7 +9495,7 @@ window.removerInscricao = function(cpf, evtId, cat) {
     if(!isSuperAdmin(loggedUser) && loggedUser.role !== 'ORGANIZER') return toast("SEM PERMISSÃO", "error");
     showConfirm("APAGAR INSCRIÇÃO?", "Esta ação removerá completamente a inscrição do atleta neste evento.", '<i class="fas fa-trash" style="color:#d50000"></i>', async function(res) {
         if(res) {
-            const athlete = db.users.find(user => user.cpf === cpf);
+            const athlete = findRegistrationAthlete(cpf);
             if (athlete?.inscricoes) {
                 const iIdx = athlete.inscricoes.findIndex(i => String(i.id) === String(evtId) && window.normalizeCatName(i.extraCat || athlete.cat).replace(" (EXTRA)", "") === cat.replace(" (EXTRA)", ""));
                 
@@ -10471,7 +10603,8 @@ window.abrirModalTaxaX1 = function(id, role) {
         const totalPagar = duel.betValue + 5.00;
         document.getElementById('x1-total-pagar').innerText = 'R$ ' + totalPagar.toFixed(2).replace('.', ',');
         
-        const pixKey = (db.config && db.config.pixKeyX1) ? db.config.pixKeyX1 : "81995005317";
+        const pixKey = db.config?.pixKeyX1 || '';
+        if (!pixKey) return toast('AGUARDE A ORGANIZAÇÃO CONFIGURAR O PIX DO X1.', 'error');
         const pixName = (db.config && db.config.pixNameX1) ? db.config.pixNameX1 : "NOME NÃO CADASTRADO";
         
         document.getElementById('x1-pix-admin-key').innerText = pixKey;
@@ -10482,6 +10615,7 @@ window.abrirModalTaxaX1 = function(id, role) {
 };
 
 window.confirmarEnvioTaxaX1 = function() {
+    if (!db.config?.pixKeyX1) return toast('AGUARDE A ORGANIZAÇÃO CONFIGURAR O PIX DO X1.', 'error');
     const id = document.getElementById('x1-taxa-id').value;
     const idx = db.x1_duels.findIndex(d => d.id === id);
     if(idx > -1) {
@@ -10501,7 +10635,7 @@ window.confirmarEnvioTaxaX1 = function() {
         }
 
         // Manda o zap direto
-        const adminPhone = (db.config && db.config.phone) ? db.config.phone : "81995005317";
+        const adminPhone = supportPhone();
         const msg = `Olá! Segue o comprovante do meu pagamento para o X1.\n\n*Combate:* ${duel.challengerName} VS ${duel.challengedName}\n*Valor Transferido:* R$ ${totalPagar.toFixed(2).replace('.', ',')}\n\n[Envie a foto do comprovante logo abaixo]`;
         openWhatsApp(adminPhone, msg);
     }
@@ -10723,6 +10857,7 @@ for (const action of [
     'salvarPlacaInscricao','confirmarDeletarLog','confirmarDeletarNotificacao','deletarNotificacao',
     'gerarMinhaChaveRecuperacao','mudarSenhaPerfil','uploadSelfie','iniciarInscricao','redirectFromLockToExtra',
     'confirmarInscricaoExtra','abrirModalPagamento','confirmarInscricaoPendente','enviarComprovanteWhatsApp',
+    'abrirInscricaoAdministrativa','salvarInscricaoAdministrativa',
     'salvarPixX1','delUser','saveSuperEdit','gerarCodigoCadastroIncompleto','gerarSenhaTemporaria',
     'toggleFiliacaoPE','toggleUserId','reCalcCat','applyCatOverride','toggleCategory','saveGlobalConfig',
     'deleteGalleryImage','delEvent','demoteOrg','promoteToOrganizer','importarExcelTempos','deleteRes',

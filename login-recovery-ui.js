@@ -2,20 +2,12 @@
     'use strict';
 
     const field = id => document.getElementById(id);
-    const help = field('login-code-help');
-
-    field('btn-acessar').onclick = async () => {
-        if (loginInProgress) return false;
-        const resemblesCode = /^(?:\d{6}|DHND-[A-Za-z0-9_-]{22})$/.test(field('login-pass').value.trim());
-        help.hidden = true;
-        const success = await window.fazerLogin();
-        if (success && temporaryPasswordSetup) {
-            field('setup-cpf-ending').textContent = 'CPF do atleta, final ' + temporaryPasswordSetup.cpf.slice(-4) + '. ';
-        } else if (!success && resemblesCode) {
-            help.hidden = false;
-        }
-        return success;
-    };
+    const help = field('login-recovery-help');
+    const helpButton = field('btn-login-recovery-help');
+    helpButton.addEventListener('click', () => {
+        help.hidden = !help.hidden;
+        helpButton.setAttribute('aria-expanded', String(!help.hidden));
+    });
 
     field('btn-issue-athlete-temp-login').onclick = async () => {
         const cpf = cleanCPF(field('super-edit-old-cpf').value);
