@@ -62,6 +62,11 @@ input:focus { border-color: var(--pe-blue); }
 .input-wrapper { display: flex; align-items: center; position: relative; }
 .pass-eye { position: absolute; right: 15px; top: 50%; transform: translateY(-50%); color: #666; cursor: pointer; z-index: 10; font-size: 16px; }
 
+#adm-cfg-rerun-pass { padding-right: 48px; }
+#adm-master-eye { right: 2px; width: 44px; height: 44px; display: grid; place-items: center; background: transparent; border: 0; border-radius: 6px; }
+#adm-master-eye:focus-visible { outline: 2px solid var(--pe-blue); outline-offset: -3px; }
+#adm-cfg-rerun-pass[type="password"] + #adm-master-eye .eye-slash { display: none; }
+
 /* Buttons */
 .btn { width: 100%; padding: 14px; border: none; border-radius: 6px; background: var(--pe-blue); color: white; font-weight: 700; cursor: pointer; margin-top: 15px; box-shadow: 0 4px 6px rgba(0,0,0,0.2); font-size: 14px; text-transform: uppercase; flex-shrink: 0; }
 .btn:active { transform: scale(0.97); }

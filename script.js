@@ -583,7 +583,7 @@ function setupAutoSave() {
     elements.forEach(el => {
         if(!el.id) return;
         const ignoreList = ['login-cpf', 'login-pass', 'rec-cpf', 'adm-incomplete-cpf', 'cad-nome', 'cad-cpf', 'cad-tel', 'cad-city', 'cad-uf', 'cad-gender', 'cad-nasc', 'cad-cat-override', 'cad-sec-a', 'cad-pass', 'adm-pass-check', 'prof-current-pass', 'prof-new-pass', 'backup-input-file', 'adm-res-idx-edit', 'adm-res-id', 'adm-evt-id-edit', 'adm-org-selected-cpf', 'super-edit-old-cpf', 'adm-edit-user-search', 'adm-cfg-search', 'adm-org-search', 'cad-cbc', 'prof-edit-cbc', 'super-edit-cbc'];
-        if(ignoreList.includes(el.id) || el.id === 'login-code' || el.id.startsWith('adm-registration-')) return;
+        if(ignoreList.includes(el.id) || el.id === 'adm-cfg-rerun-pass' || el.id === 'login-code' || el.id.startsWith('adm-registration-')) return;
         const savedVal = localStorage.getItem('autosave_' + el.id);
         if(savedVal !== null) { if(el.type === 'checkbox') el.checked = (savedVal === 'true'); else el.value = savedVal; }
     
@@ -1471,11 +1471,14 @@ window.setInterval(()=>{
     if (!maintenanceOnlineReady() || !rosterReady() || !loggedUser) return;
     try {if(currentOfflineJournal()?.list().some(entry=>entry.status==='pending')) void flushOfflineJournal();} catch (_) {}
 },15000);
+window.addEventListener('pagehide', () => setMasterPasswordVisible(false));
 document.addEventListener('visibilitychange', () => {
+    if (document.hidden) setMasterPasswordVisible(false);
     if (document.visibilityState === 'visible' && rosterConnected) void confirmRosterFromFirebase();
 });
 if (database) startDatabaseSync();
 if (auth) auth.onAuthStateChanged(account => {
+    setMasterPasswordVisible(false);
     if (verifiedLoginIdentity?.serverAdmin && (account?.uid !== verifiedLoginIdentity.uid ||
         account.email?.toLowerCase() !== verifiedLoginIdentity.cpf + '@dhpe.com.br')) {
         revokeServerAdmin();
@@ -2897,6 +2900,7 @@ if (btnAdm) {
 
 
 function nav(t) { if (!maintenanceAllowsApp()) return; if (t !== 'profile') clearProfileRecoveryKey(); currentTab = t;
+if (t !== 'adm') setMasterPasswordVisible(false);
 try { localStorage.setItem(LAST_TAB_KEY, t); } catch (_) {} document.querySelectorAll('.bar-item').forEach(b => b.classList.remove('active')); if(document.getElementById('btn-'+t)) document.getElementById('btn-'+t).classList.add('active');
 document.querySelectorAll('.c-sec').forEach(e => { e.style.display='none'; e.classList.remove('active'); }); const activeSec = document.getElementById('cont-'+t); if(activeSec) { activeSec.style.display='block'; activeSec.classList.add('active');
 } if(t === 'tempos' || t === 'ranking') populatePublicFilters(t); if(t === 'profile') { updateCardLive(); loadProfileData(); } if(t === 'adm') tryOpenAdmin(true);
@@ -6180,7 +6184,23 @@ function tryOpenAdmin(force = false) {
     } 
 }
 
-window.openAdmSection = function(sec) { 
+function setMasterPasswordVisible(visible) {
+    const input = document.getElementById('adm-cfg-rerun-pass');
+    const button = document.getElementById('adm-master-eye');
+    if (!input || !button) return;
+    const show = visible && currentTab === 'adm' && currentAdmSection === 'config-global' &&
+        !document.hidden && maintenanceAllowsApp() && isSuperAdmin(loggedUser) &&
+        getAuthenticatedProfileAccount(loggedUser);
+    input.type = show ? 'text' : 'password';
+    button.setAttribute('aria-label', show ? 'Ocultar Senha Master' : 'Mostrar Senha Master');
+}
+
+document.getElementById('adm-master-eye')?.addEventListener('click', () => {
+    setMasterPasswordVisible(document.getElementById('adm-cfg-rerun-pass').type === 'password');
+});
+
+window.openAdmSection = function(sec) {
+    setMasterPasswordVisible(false);
     if (typeof offlineDraftMode==='function' && offlineDraftMode() && !['menu','events','results'].includes(sec)) {
         toast('ESTA SEÇÃO PRECISA DE INTERNET. EVENTOS E CRONOMETRAGEM CONTINUAM DISPONÍVEIS.', 'error');
         sec='menu';
@@ -6756,7 +6776,8 @@ window.renderAdmCategories = function() {
     }).join('');
 };
 
-window.saveGlobalConfig = function(){ 
+window.saveGlobalConfig = function(){
+    setMasterPasswordVisible(false);
     if(!isSuperAdmin(loggedUser)) return toast("APENAS ADMIN", "error"); 
     db.config.phone = document.getElementById('adm-cfg-phone').value; 
     db.config.rerunPass = document.getElementById('adm-cfg-rerun-pass').value;

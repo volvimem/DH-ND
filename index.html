@@ -33,7 +33,7 @@
     <link rel="apple-touch-icon" href="icons/dh-nordeste-192.png?v=17">
     
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
-    <link rel="stylesheet" href="style.css?v=169">
+    <link rel="stylesheet" href="style.css?v=170">
     <script defer src="mobile-navigation.js?v=3"></script>
     <link rel="stylesheet" href="direct-timing.css?v=5">
 </head>
@@ -769,7 +769,19 @@
                         <b>CONFIGURAÇÕES GERAIS</b>
                         <div id="adm-maintenance-panel" style="margin-top:14px;"></div>
                         <div class="input-group" style="margin-top:10px"><label>ZAP SUPORTE</label><input id="adm-cfg-phone" class="input-field" placeholder="Ex: 81900000000"></div>
-                        <div class="input-group" style="margin-top:10px"><label for="adm-cfg-rerun-pass">SENHA MASTER (Usada para alertas, exclusões e Live)</label><input id="adm-cfg-rerun-pass" type="password" autocomplete="new-password" class="input-field" placeholder="Senha configurada para operações administrativas"></div>
+                        <div class="input-group" style="margin-top:10px">
+                            <label for="adm-cfg-rerun-pass">SENHA MASTER (Usada para alertas, exclusões e Live)</label>
+                            <div class="input-wrapper">
+                                <input id="adm-cfg-rerun-pass" type="password" autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" class="input-field" placeholder="Senha configurada para operações administrativas">
+                                <button id="adm-master-eye" type="button" class="pass-eye" aria-controls="adm-cfg-rerun-pass" aria-label="Mostrar Senha Master">
+                                    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M2 12Q6 5 12 5T22 12Q18 19 12 19T2 12Z"/>
+                                        <circle cx="12" cy="12" r="3"/>
+                                        <path class="eye-slash" d="M3 3L21 21"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
 
                         <div style="margin-top:15px; background:#fffbeb; padding:10px; border:1px solid #fde68a; border-radius:6px;">
                             <label style="color:#b45309; margin-bottom:5px; font-weight:bold;"><i class="fas fa-bolt"></i> DADOS PIX PARA O X1</label>
@@ -1783,7 +1795,7 @@ refreshListsOnly();
 <script src="maintenance-admin.js?v=1"></script>
 <script src="roster-policy.js?v=3"></script>
 <script src="offline-journal.js?v=1"></script>
-<script src="script.js?v=195"></script>
+<script src="script.js?v=196"></script>
 <script src="login-recovery-ui.js?v=4"></script>
 <script src="direct-timing.js?v=6"></script>
 
