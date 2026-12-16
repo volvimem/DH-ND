@@ -95,7 +95,7 @@
             </div>
             
             <button id="btn-acessar" class="btn" onclick="fazerLogin()">ACESSAR CONTA</button>
-            <button class="btn" onclick="trocarTela('cadastro')" style="background:rgba(255,255,255,0.2); color:white; margin-top:10px; font-size:12px">CRIAR NOVA CONTA</button>
+            <button class="btn" onclick="abrirCadastro(this)" style="background:rgba(255,255,255,0.2); color:white; margin-top:10px; font-size:12px">CRIAR NOVA CONTA</button>
         </div>
     </div>
     
@@ -116,6 +116,14 @@
         </form>
     </div>
 
+    <dialog class="modal-box" id="cad-recovery-dialog" aria-labelledby="cad-key-title" style="margin:auto;width:min(380px,92vw);border:0;border-top:5px solid var(--pe-yellow);color:#1e293b">
+        <h2 id="cad-key-title" style="color:var(--pe-blue);font-size:18px;margin:0 0 12px">CHAVE DE RECUPERAÇÃO</h2>
+        <p id="cad-key-info" style="font-size:14px;line-height:1.5"></p>
+        <output id="cad-key-display" style="display:block;margin:12px 0;color:var(--pe-blue);background:#f0f9ff;font:700 16px monospace;overflow-wrap:anywhere;user-select:all;border-radius:8px"></output>
+        <button type="button" class="btn" id="cad-key-copy">COPIAR CHAVE</button>
+        <p id="cad-copy-status" role="status" style="font-size:13px;margin:8px 0"></p>
+        <button type="button" class="btn" id="cad-key-done" style="background:var(--pe-green)">JÁ GUARDEI A CHAVE</button>
+    </dialog>
     <div id="screen-cadastro" class="screen">
         <div style="padding:15px; background:white; border-bottom:1px solid #eee; display:flex; align-items:center; gap:10px">
             <i class="fas fa-arrow-left" onclick="voltarCadastro()" style="font-size:18px; color:#333; cursor:pointer"></i>
@@ -157,6 +165,12 @@
             
             <div class="input-group" style="margin-top:15px"><label for="cad-pass">SENHA (MÍNIMO 6 CARACTERES)</label><div class="input-wrapper" style="position:relative"><input type="password" id="cad-pass" minlength="6" autocomplete="new-password" style="padding-right:40px;"><i class="fas fa-eye pass-eye" onclick="togglePass('cad-pass')"></i></div></div>
             <div class="input-group"><label for="cad-pass-confirm">CONFIRME A SENHA</label><div class="input-wrapper" style="position:relative"><input type="password" id="cad-pass-confirm" minlength="6" autocomplete="new-password" style="padding-right:40px;"><i class="fas fa-eye pass-eye" onclick="togglePass('cad-pass-confirm')"></i></div></div>
+            <div class="input-group" style="padding:12px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px">
+                <label for="cad-activation">CÓDIGO DE LIBERAÇÃO DO SUPER ADM</label>
+                <input id="cad-activation" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Cole o código ATIVAR-…">
+                <p style="margin:8px 0 0;font-size:12px;color:#334155">Após confirmar sua identidade com o Super ADM, cole aqui o código de uso único. Ele vale por 5 minutos.</p>
+            </div>
+            <p style="font-size:13px;margin:10px 0 14px;color:var(--pe-blue)"><i class="fas fa-key" aria-hidden="true"></i> <b>Chave de recuperação</b><br>Ao concluir, copie e guarde sua chave para recuperar a senha.</p>
             <button class="btn" id="btn-confirmar-cadastro" onclick="cadastrar()">CONFIRMAR CADASTRO</button>
         </div>
     </div>
@@ -724,13 +738,15 @@
                         <input type="text" id="adm-edit-user-search" placeholder="Buscar Nome/CPF..." class="input-field" oninput="filterPilots('edit-user', true)">
                         <div id="adm-edit-user-list" style="margin-top:10px; max-height:400px; overflow-y:auto"></div>
                         <div style="margin:12px 0 0; padding:12px; border:1px solid #cbd5e1; border-radius:8px;">
-                            <b style="color:var(--pe-blue); font-size:12px;">RECUPERAR CADASTRO INCOMPLETO</b>
+                            <b style="color:var(--pe-blue); font-size:12px;">LIBERAR CADASTRO NOVO OU INCOMPLETO</b>
                             <div class="input-group" style="margin-top:8px;">
                                 <label for="adm-incomplete-cpf">CPF DO ATLETA</label>
                                 <input type="tel" id="adm-incomplete-cpf" maxlength="14" oninput="mascaraCPF(this); document.getElementById('adm-incomplete-code').textContent=''" placeholder="000.000.000-00">
                             </div>
-                            <button type="button" class="btn" id="btn-issue-incomplete-code" onclick="gerarCodigoCadastroIncompleto()">GERAR CÓDIGO TEMPORÁRIO (5 MIN)</button>
+                            <button type="button" class="btn" id="btn-issue-incomplete-code" onclick="gerarCodigoCadastroIncompleto()">GERAR CÓDIGO DE LIBERAÇÃO (5 MIN)</button>
+                            <p id="adm-incomplete-help" style="margin:6px 0;font-size:12px">Confira a identidade do atleta antes de liberar o cadastro.</p>
                             <div id="adm-incomplete-code" aria-live="polite" style="margin-top:8px; font-weight:700; color:#d50000; user-select:all; font-family:monospace"></div>
+            <button type="button" hidden id="adm-incomplete-code-copy" class="btn-mini-adm" style="background:var(--pe-blue);margin:6px auto">COPIAR CÓDIGO</button>
                         </div>
 
                     </div>
@@ -903,7 +919,7 @@
 <div class="modal-overlay" id="modal-recovery">
     <div class="modal-box">
         <h3 style="color:var(--pe-blue)">RECUPERAR ACESSO</h3>
-        <p style="margin:14px 0;">Use a chave de recuperação que você guardou no Perfil para criar uma nova senha.</p>
+        <p style="margin:14px 0;">Use a chave que você guardou no cadastro ou no Perfil para criar uma nova senha.</p>
         <div class="input-group" style="text-align:left">
             <label for="rec-cpf">CPF</label>
             <input type="tel" id="rec-cpf" placeholder="000.000.000-00" maxlength="14" oninput="mascaraCPF(this)">
@@ -913,7 +929,7 @@
             <input type="password" id="rec-recovery-key" autocomplete="off" spellcheck="false" placeholder="Sua chave CHAVE-...">
         </div>
         <button id="btn-recover-key" class="btn" type="button" onclick="recuperarComChave()">CRIAR NOVA SENHA</button>
-        <p style="margin:14px 0; font-size:12px;">Se ainda não guardou uma chave, solicite o código temporário ao suporte.</p>
+        <p style="margin:14px 0; font-size:12px;">Sem chave? Confirme sua identidade com o suporte. Depois, digite o código recebido no campo Senha da tela de acesso.</p>
         <a id="rec-support" class="header-support-btn" target="_blank" rel="noopener noreferrer"><i class="fab fa-whatsapp"></i> FALAR COM O SUPORTE</a>
         <button class="btn" style="background:#ccc; color:#333; margin-top:10px;" onclick="fecharRecuperacao()">FECHAR</button>
     </div>
@@ -976,6 +992,7 @@
             <button class="btn" style="background: #ffe500; color: #000; font-weight: 900; box-shadow: 0 4px 6px rgba(0,0,0,0.1); width: 100%; margin-bottom: 5px; margin-top:0;" id="btn-issue-athlete-temp-login" onclick="gerarSenhaTemporaria()">GERAR CÓDIGO TEMPORÁRIO (5 MIN)</button>
             <p id="super-edit-temp-help" style="margin:6px 0;">O atleta deve usar o mesmo CPF selecionado aqui.</p>
             <div id="super-edit-temp-pass-display" style="font-size: 14px; font-family: monospace; font-weight: bold; color: #d50000; margin-top: 5px; min-height: 20px; user-select:all; overflow-wrap:anywhere;" aria-live="polite"></div>
+            <button type="button" hidden id="super-edit-temp-pass-display-copy" class="btn-mini-adm" style="background:var(--pe-blue);margin:6px auto">COPIAR CÓDIGO</button>
         </div>
 
         <button class="btn" onclick="saveSuperEdit()" style="background: #0038a8; color: white; width: 100%; margin-bottom: 10px; font-weight: bold; margin-top:0;">SALVAR DADOS DO ATLETA</button>
@@ -1795,8 +1812,8 @@ refreshListsOnly();
 <script src="maintenance-admin.js?v=1"></script>
 <script src="roster-policy.js?v=3"></script>
 <script src="offline-journal.js?v=1"></script>
-<script src="script.js?v=198"></script>
-<script src="login-recovery-ui.js?v=4"></script>
+<script src="script.js?v=199"></script>
+<script src="login-recovery-ui.js?v=5"></script>
 <script src="direct-timing.js?v=6"></script>
 
 </body>

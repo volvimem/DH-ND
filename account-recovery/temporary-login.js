@@ -1,3 +1,4 @@
+const {createEnrollment, locate} = require('./enrollment');
 const {createHash, randomBytes, randomInt, scrypt, timingSafeEqual} = require('node:crypto');
 const {promisify} = require('node:util');
 
@@ -169,7 +170,7 @@ function createRecoveryHandlers({
         }
     }
 
-    async function rosterLink(database, account, cpf, stage) {
+    async function rosterMatches(database, account, cpf, stage) {
         const roster = database.ref(USERS);
         const matches = await serviceCall(stage, () => Promise.all([
             roster.orderByChild('uid').equalTo(account.uid).get(),
@@ -177,14 +178,12 @@ function createRecoveryHandlers({
             roster.orderByChild('cpf').equalTo(formatCpf(cpf)).get(),
             roster.orderByChild('cpf').equalTo(Number(cpf)).get(),
         ]));
-        const profiles = new Map(matches.flatMap(snapshot => Object.entries(snapshot.val() || {})));
-        if (!profiles.size) return 'absent';
-        if (profiles.size !== 1) return 'conflict';
-        const [profile] = profiles.values();
-        const storedCpf = typeof profile?.cpf === 'number' ? String(profile.cpf) : profile?.cpf;
-        if (normalizeCpf(storedCpf) !== cpf || hasStaffRole(profile?.role)) return 'conflict';
-        if (profile.uid === account.uid) return 'linked';
-        return profile.uid == null || profile.uid === '' ? 'legacy' : 'conflict';
+        return Object.fromEntries(matches.flatMap(snapshot => Object.entries(snapshot.val() || {})));
+    }
+
+    async function rosterLink(database, account, cpf, stage) {
+        const profiles = await rosterMatches(database, account, cpf, stage);
+        return locate(profiles,cpf,account.uid).kind;
     }
 
     function registrationReference(database, uid) {
@@ -283,7 +282,7 @@ function createRecoveryHandlers({
         }
         if (action === 'registration-start') {
             // The old client could create an Auth account without identity review.
-            // Keep the endpoint closed until the SMS and approval flow is released.
+            // A liberação pelo Super ADM usa o fluxo separado de ativação.
             throw registrationDenied();
         }
 
@@ -301,9 +300,18 @@ function createRecoveryHandlers({
         return {completed: true};
     }
 
+    const enrollment = createEnrollment({auth, now, HttpsError, serviceCall, findAuthUser, isAthleteAccount,
+        authenticatedAthlete, extractResetCode, normalizeCpf, formatCpf, rosterMatches});
+
     async function issue(request) {
         const adminUid = configuredAdmin('issue_config');
-        if (request.data?.action != null) return issueForSelf(request, request.data.action, adminUid);
+        const action = request.data?.action;
+        if (action === 'activation-ready') return {activation:'v1'};
+        if (action === 'activation-finish' || action === 'own-profile') {
+            if (!request.auth?.uid) throw invalidCode();
+            return enrollment.self(request, await serviceCall('self_connect', getDatabase), adminUid);
+        }
+        if (action != null && action !== 'approve-activation') return issueForSelf(request, action, adminUid);
         const denied = () => new HttpsError('permission-denied', 'Apenas a administração autorizada pode gerar códigos.');
         if (request.auth?.uid !== adminUid) throw denied();
         const administrator = await findAuthUser('issue_admin_lookup', () => auth.getUser(adminUid));
@@ -312,10 +320,13 @@ function createRecoveryHandlers({
         const cpf = normalizeCpf(request.data?.cpf);
         if (!cpf) throw new HttpsError('invalid-argument', 'Informe um CPF com 11 dígitos.');
         const database = await serviceCall('issue_database_connect', getDatabase);
+        if (action === 'approve-activation') return enrollment.approve(request, database, adminUid, administrator, cpf);
         const account = await findAuthUser('issue_athlete_lookup', () => auth.getUserByEmail(cpf + '@dhpe.com.br'));
-        if (!await eligibleAthlete(database, account, cpf, adminUid, 'issue')) {
-            throw new HttpsError('failed-precondition', 'Não foi possível gerar um código para esta conta.');
-        }
+        const rejectPin = reason => new HttpsError('failed-precondition', 'Confira o cadastro do atleta.', {reason});
+        if (!account) throw rejectPin('no-account');
+        if (!isAthleteAccount(account, adminUid)) throw rejectPin('protected');
+        const link = await rosterLink(database, account, cpf, 'issue_roster_read');
+        if (link !== 'linked') throw rejectPin(link === 'legacy' ? 'unlinked' : 'check-registration');
 
         let code;
         let credentials;
@@ -337,8 +348,16 @@ function createRecoveryHandlers({
     }
 
     async function redeem(request) {
+        if (request.data?.action === 'activation-ready') {
+            configuredAdmin('redeem_config');
+            return {activation:'v1'};
+        }
         const cpf = normalizeCpf(request.data?.cpf);
         const code = typeof request.data?.code === 'string' ? request.data.code.trim() : '';
+        if (cpf && /^ATIVAR-[A-Za-z0-9_-]{22}$/.test(code)) {
+            const adminUid = configuredAdmin('activation_config');
+            return enrollment.redeem(request, await serviceCall('activation_connect', getDatabase), adminUid, cpf, code);
+        }
         const isPin = /^\d{6}$/.test(code);
         const isRecoveryKey = /^CHAVE-[A-Za-z0-9_-]{22}$/.test(code);
         if (!cpf || (!isPin && !isRecoveryKey && !/^DHND-[A-Za-z0-9_-]{22}$/.test(code))) throw invalidCode();

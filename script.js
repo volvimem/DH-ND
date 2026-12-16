@@ -2124,7 +2124,7 @@ document.querySelectorAll('.screen').forEach(e => e.classList.remove('active'));
 const head = document.getElementById('main-app-header'); if(id === 'app') { if(nav) nav.style.display='flex'; if(head) head.style.display='flex'; } else { if(nav) nav.style.display='none'; if(head) head.style.display='none'; } }
 function mostrarLoginInicial() {
     document.getElementById('lbl-season-year').innerText = SYSTEM_YEAR;
-    trocarTela(temporaryPasswordSetup ? 'password-setup' : showPendingRegistrationForm() ? 'cadastro' : 'login');
+    trocarTela(temporaryPasswordSetup ? 'password-setup' : 'login');
 }
 window.togglePass = function(id) { const input = document.getElementById(id); const icon = input.nextElementSibling;
 if (input.type === "password") { input.type = "text"; icon.classList.remove("fa-eye"); icon.classList.add("fa-eye-slash"); } else { input.type = "password"; icon.classList.remove("fa-eye-slash"); icon.classList.add("fa-eye"); } };
@@ -2136,7 +2136,46 @@ let loginInProgress = false;
 const cachedCodeToggle = document.getElementById('btn-login-code-mode');
 if (cachedCodeToggle) cachedCodeToggle.hidden = true;
 
-async function requestTemporaryPasswordReset(cpf, code) {
+// Verifica as duas funções sem enviar CPF, código ou token. Durante uma
+// atualização parcial, ninguém deve receber uma liberação que não possa usar.
+async function activationReady() {
+    if (!navigator.onLine || !auth || DB_KEY !== loginProfileRoot() || !maintenanceOnlineReady()) return false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+        const ready = await Promise.all(['issue','redeem'].map(async name => {
+            const url = 'https://us-central1-' + firebaseConfig.projectId + '.cloudfunctions.net/' + name + 'AthleteTemporaryLogin';
+            const response = await fetch(url, {
+                method:'POST', headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({data:{action:'activation-ready'}}),
+                cache:'no-store', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer', signal:controller.signal
+            });
+            if (!response.ok) return false;
+            const payload = await response.json();
+            return (payload?.result ?? payload?.data)?.activation === 'v1';
+        }));
+        return ready.every(Boolean);
+    } catch (_) { return false; }
+    finally { clearTimeout(timer); }
+}
+
+window.abrirCadastro = async function(button) {
+    if (button.disabled) return;
+    const previous = button.textContent;
+    button.disabled = true;
+    button.textContent = 'VERIFICANDO CADASTRO…';
+    try {
+        const available = await activationReady();
+        if (!button.closest('.screen.active') || document.hidden) return;
+        if (!available) return toast('CADASTRO TEMPORARIAMENTE INDISPONÍVEL. TENTE MAIS TARDE OU FALE COM O SUPORTE.', 'error');
+        trocarTela('cadastro');
+    } finally {
+        button.disabled = false;
+        button.textContent = previous;
+    }
+};
+
+async function requestTemporaryPasswordReset(cpf, code, activation = {}) {
     const url = 'https://us-central1-' + firebaseConfig.projectId + '.cloudfunctions.net/redeemAthleteTemporaryLogin';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
@@ -2144,7 +2183,7 @@ async function requestTemporaryPasswordReset(cpf, code) {
         const response = await fetch(url, {
             method: 'POST',
             headers: {'Content-Type':'application/json'},
-            body: JSON.stringify({data:{cpf, code}}),
+            body: JSON.stringify({data:{cpf, code, ...activation}}),
             credentials: 'omit',
             cache: 'no-store',
             redirect: 'error',
@@ -2160,6 +2199,7 @@ async function requestTemporaryPasswordReset(cpf, code) {
         if (!response.ok || typeof data?.resetCode !== 'string' || !data.resetCode || typeof data.uid !== 'string' || !data.uid) {
             throw new Error('Resposta de acesso temporário inválida.');
         }
+        if (activation.kind && !/^[A-Za-z0-9_-]{22}$/.test(data.receipt || '')) throw new Error('Liberação incompleta');
         return data;
     } finally {
         clearTimeout(timer);
@@ -2171,6 +2211,7 @@ let temporaryPasswordSaving = false;
 
 function openTemporaryPasswordSetup(recovery) {
     temporaryPasswordSetup = recovery;
+    document.getElementById('setup-cpf-ending').textContent = 'CPF do atleta, final ' + recovery.cpf.slice(-4) + '. ';
     document.getElementById('login-pass').value = '';
     trocarTela('password-setup');
     document.getElementById('setup-new-pass').focus();
@@ -2190,7 +2231,7 @@ window.cancelarNovaSenhaTemporaria = function() {
 
 window.salvarNovaSenhaTemporaria = async function() {
     if (!temporaryPasswordSetup || temporaryPasswordSaving) return false;
-    const {cpf, remember, resetCode, uid} = temporaryPasswordSetup;
+    const {cpf, remember, resetCode, uid, receipt} = temporaryPasswordSetup;
     const password = document.getElementById('setup-new-pass').value;
     const confirmation = document.getElementById('setup-confirm-pass').value;
     if (password.length < 6) {
@@ -2212,6 +2253,8 @@ window.salvarNovaSenhaTemporaria = async function() {
             const credential = await auth.signInWithEmailAndPassword(cpf + '@dhpe.com.br', password);
             if (credential.user?.uid !== uid) {
                 if (credential.user?.uid && auth.currentUser?.uid === credential.user.uid) await auth.signOut();
+            } else if (receipt) {
+                return await finishActivation(credential.user, cpf, remember, receipt);
             } else if (await finishLogin(cpf, remember)) {
                 toast('NOVA SENHA SALVA COM SUCESSO!');
                 return true;
@@ -2306,6 +2349,16 @@ window.fazerLogin = async function() {
         if (!auth) return reportAuthError({code:'auth/configuration-not-found'});
         toast('AUTENTICANDO...', 'info');
         const email = cpf + '@dhpe.com.br';
+        if (/^ATIVAR-[A-Za-z0-9_-]{22}$/.test(code)) {
+            try {
+                const data = await requestTemporaryPasswordReset(cpf, code, {kind:'legacy'});
+                openTemporaryPasswordSetup({cpf, remember, resetCode:data.resetCode, uid:data.uid, receipt:data.receipt});
+                return true;
+            } catch (_) {
+                toast('CONFIRA SEU CPF E O CÓDIGO. PARA UMA CONTA NOVA, USE CRIAR NOVA CONTA.', 'error');
+                return false;
+            }
+        }
         const authPassword = password.padEnd(6, '0');
         try {
             await auth.signInWithEmailAndPassword(email, authPassword);
@@ -2357,7 +2410,7 @@ function loginProfileRoot() {
 }
 
 let registrationAccountSaving = false;
-let pendingRegistrationIdentity = null;
+let registrationGrant = null;
 
 function matchesRegistrationSession(account, cpf) {
     const email = cpf + '@dhpe.com.br';
@@ -2367,134 +2420,75 @@ function matchesRegistrationSession(account, cpf) {
         String(current.email || '').toLowerCase() === email;
 }
 
-async function sendRegistrationAction(action, cpf, account, forceRefresh = false) {
-    if (!matchesRegistrationSession(account, cpf)) return false;
-    // The app still uses Web SDK 9.6.1; use the documented callable protocol
-    // with the existing signed-in user's token rather than the old Functions SDK.
-    const token = await awaitWithTimeout(account.getIdToken(forceRefresh), 8000, 'functions/unauthenticated', 'Sessão não confirmada');
-    if (!matchesRegistrationSession(account, cpf)) return false;
-    if (typeof token !== 'string' || !token) throw Object.assign(new Error('Sessão não confirmada'), {code:'functions/unauthenticated'});
-    const url = 'https://us-central1-' + firebaseConfig.projectId + '.cloudfunctions.net/issueAthleteTemporaryLogin';
+async function accountAction(account, data) {
+    const live = () => !!account?.uid && auth?.currentUser?.uid === account.uid;
+    const lost = () => Object.assign(new Error('Sessão não confirmada'), {code:'functions/unauthenticated'});
+    if (!live() || !navigator.onLine) throw lost();
+    const token = await awaitWithTimeout(account.getIdToken(true), 10000, 'functions/unauthenticated', 'Sessão não confirmada');
+    if (!live() || typeof token !== 'string' || !token) throw lost();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), 20000);
     try {
-        const response = await fetch(url, {
+        const response = await fetch('https://us-central1-' + firebaseConfig.projectId + '.cloudfunctions.net/issueAthleteTemporaryLogin', {
             method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token},
-            body:JSON.stringify({data:{action, cpf}}), credentials:'omit', cache:'no-store',
-            redirect:'error', referrerPolicy:'no-referrer', signal:controller.signal
+            body:JSON.stringify({data}), cache:'no-store', credentials:'omit', redirect:'error',
+            referrerPolicy:'no-referrer', signal:controller.signal
         });
         const payload = await response.json();
-        if (payload?.error?.status) {
-            const code = String(payload.error.status).toLowerCase().replaceAll('_', '-');
-            throw Object.assign(new Error('Verificação de cadastro recusada'), {code:'functions/' + code});
+        if (!live()) throw lost();
+        if (!response.ok || payload?.error) {
+            const code = String(payload?.error?.status || 'unavailable').toLowerCase().replaceAll('_', '-');
+            throw Object.assign(new Error('Operação recusada'), {code:'functions/'+code, reason:payload?.error?.details?.reason});
         }
-        const data = payload?.result ?? payload?.data;
-        const field = action === 'registration-finish' ? 'completed' : 'allowed';
-        if (!response.ok || typeof data?.[field] !== 'boolean') {
-            throw Object.assign(new Error('Resposta de cadastro inválida'), {code:'functions/internal'});
-        }
-        return matchesRegistrationSession(account, cpf) && data[field] === true;
-    } catch (error) {
-        if (typeof error?.code === 'string' && error.code.startsWith('functions/')) throw error;
-        throw Object.assign(new Error('Serviço de cadastro indisponível'), {code:error?.name === 'AbortError' ? 'functions/deadline-exceeded' : 'functions/unavailable'});
+        return payload?.result ?? payload?.data;
     } finally {
         clearTimeout(timer);
     }
 }
 
-async function requestRegistrationAction(action, cpf, account) {
-    try {
-        return await sendRegistrationAction(action, cpf, account);
-    } catch (error) {
-        // Only retry the read-only status check, retaining the same authenticated account.
-        const retryable = ['functions/unauthenticated', 'functions/unavailable', 'functions/deadline-exceeded', 'functions/internal'].includes(error?.code);
-        if (action !== 'registration-status' || !retryable || !matchesRegistrationSession(account, cpf)) throw error;
-        return sendRegistrationAction(action, cpf, account, true);
-    }
-}
-
-async function waitForRegistrationPolicy(cpf, account) {
-    if (DB_KEY !== loginProfileRoot() || !matchesRegistrationSession(account, cpf)) return false;
-    if (maintenanceAllowsApp()) return true;
-    // The maintenance controller may be refreshing after authentication. Wait for
-    // its own server verification, never grant access from an unverified policy.
-    const controller = window.dhndMaintenance;
-    if (!controller?.refreshIdentity) return false;
-    try {
-        await awaitWithTimeout(controller.refreshIdentity(), 14000, 'registration/policy', 'Verificação de disponibilidade pendente');
-    } catch (_) {
-        return false;
-    }
-    return DB_KEY === loginProfileRoot() && matchesRegistrationSession(account, cpf) && maintenanceAllowsApp();
-}
-
-async function authorizeRegistration(cpf, account, created = false) {
-    if (!created && await requestRegistrationAction('registration-status', cpf, account)) return true;
-    if (!await waitForRegistrationPolicy(cpf, account)) return false;
-    return requestRegistrationAction('registration-start', cpf, account);
-}
-
-function showPendingRegistrationForm() {
-    return !!pendingRegistrationIdentity &&
-        DB_KEY === loginProfileRoot() && maintenanceAllowsApp() &&
-        matchesRegistrationSession(pendingRegistrationIdentity, pendingRegistrationIdentity.cpf);
-}
-
-function openPendingRegistrationForm(cpf, account) {
-    pendingRegistrationIdentity = {cpf, uid:account.uid, email:account.email};
-    const cpfField = document.getElementById('cad-cpf');
-    if (cpfField) cpfField.readOnly = true;
-    trocarTela('cadastro');
+function clearSignupSecrets() {
+    registrationGrant = null;
+    for (const id of ['cad-activation','cad-pass','cad-pass-confirm']) document.getElementById(id).value = '';
 }
 
 window.voltarCadastro = function() {
     if (registrationAccountSaving) return;
-    pendingRegistrationIdentity = null;
-    const cpfField = document.getElementById('cad-cpf');
-    if (cpfField) cpfField.readOnly = false;
-    for (const id of ['cad-pass', 'cad-pass-confirm']) {
-        const input = document.getElementById(id);
-        if (input) input.value = '';
-    }
+    clearSignupSecrets();
     mostrarLoginInicial();
 };
 
-async function offerPendingRegistration(cpf, account) {
-    if (registrationAccountSaving) return false;
-    if (DB_KEY !== loginProfileRoot()) throw Object.assign(new Error('Cadastro disponível apenas na base atual'), {code:'registration/archive'});
-    if (!await waitForRegistrationPolicy(cpf, account)) throw Object.assign(new Error('Cadastro temporariamente indisponível'), {code:'registration/policy'});
+async function finishActivation(account, cpf, remember, receipt, profile) {
+    const valid = () => matchesRegistrationSession(account,cpf) && DB_KEY === loginProfileRoot();
+    if (!valid()) return false;
     try {
-        if (!await authorizeRegistration(cpf, account)) return false;
-        if (!await waitForRegistrationPolicy(cpf, account)) throw Object.assign(new Error('Cadastro temporariamente indisponível'), {code:'registration/policy'});
-        const cpfField = document.getElementById('cad-cpf');
-        if (!cpfField) throw Object.assign(new Error('Formulário de cadastro indisponível'), {code:'registration/form'});
-        cpfField.value = cpf.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
-        for (const id of ['login-pass', 'cad-pass', 'cad-pass-confirm']) {
-            const input = document.getElementById(id);
-            if (input) input.value = '';
+        const result = await accountAction(account,{action:'activation-finish',cpf,receipt,profile});
+        if (!valid() || result?.completed !== true) throw new Error('Cadastro pendente');
+    } catch (_) {
+        if (valid()) {
+            mostrarLoginInicial();
+            toast('SENHA DEFINIDA. ENTRE NOVAMENTE. SE O VÍNCULO NÃO FOI CONFIRMADO, PEÇA OUTRA LIBERAÇÃO AO SUPER ADM.', 'error');
         }
-        loggedUser = null;
-        verifiedLoginIdentity = null;
-        openPendingRegistrationForm(cpf, account);
-        toast('CONTA VALIDADA. COMPLETE O CADASTRO E CONFIRME SUA SENHA.');
-        return true;
-    } catch (error) {
-        if (error?.code === 'functions/failed-precondition' || error?.code === 'functions/permission-denied') return false;
-        throw error;
+        return false;
     }
+    let key = '';
+    try {
+        const result = await accountAction(account,{action:'recovery-key',cpf});
+        if (/^CHAVE-[A-Za-z0-9_-]{22}$/.test(result?.code || '')) key=result.code;
+    } catch (_) {
+        // O cadastro foi concluído. A geração pode ser repetida no Perfil.
+    }
+    if (!valid()) return false;
+    await window.showRegistrationKey(key, account.uid);
+    key = '';
+    if (!valid()) return false;
+    const loggedIn = await finishLogin(cpf,remember);
+    if (!loggedIn && valid()) {
+        mostrarLoginInicial();
+        toast('CADASTRO CONFIRMADO. ENTRE COM SUA NOVA SENHA.');
+    }
+    return loggedIn;
 }
 
-async function waitForRegistrationRoster(cpf, account) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-        if (!matchesRegistrationSession(account, cpf) || DB_KEY !== loginProfileRoot() ||
-            !maintenanceAllowsApp()) return false;
-        const refreshed = await confirmRosterFromFirebase();
-        if (refreshed && rosterReady() && matchesRegistrationSession(account, cpf) &&
-            DB_KEY === loginProfileRoot() && maintenanceAllowsApp()) return true;
-        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 250));
-    }
-    return false;
-}
 async function finishLogin(cpfClean, remember, isRestoring = false) {
     const account = auth && auth.currentUser;
     const email = cpfClean + '@dhpe.com.br';
@@ -2516,7 +2510,17 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
             const token = await awaitWithTimeout(account.getIdToken(), 8000, 'profile/timeout', 'Tempo de autenticação esgotado');
             if (!sameSession()) return false;
             const url = firebaseConfig.databaseURL + '/' + root + '/users.json?auth=' + encodeURIComponent(token);
-            const users = await awaitWithTimeout(fetch(url, {cache:'no-store', referrerPolicy:'no-referrer'}).then(response => {
+            let onlyOwnProfile = false;
+            const users = await awaitWithTimeout(fetch(url, {cache:'no-store', referrerPolicy:'no-referrer'}).then(async response => {
+                if (response.status === 401 || response.status === 403) {
+                    // Uma conta de atleta pode consultar apenas a própria ficha.
+                    onlyOwnProfile = true;
+                    try {
+                        const {profile} = await accountAction(account,{action:'own-profile',cpf:cpfClean});
+                        if (sameSession() && profile?.role === 'USER' && profile.uid === uid && cleanCPF(profile.cpf) === cpfClean) return [profile];
+                    } catch (_) {}
+                    throw Object.assign(new Error('Ficha não confirmada'), {code:'profile/denied'});
+                }
                 if (!response.ok) {
                     const code = response.status === 401 || response.status === 403 ? 'profile/denied' : 'profile/unavailable';
                     throw Object.assign(new Error('Cadastro indisponível'), {code});
@@ -2546,7 +2550,14 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
                     result = {user:null, code:'profile/pending'};
                 }
             }
-            if (result.user && DB_KEY===root && typeof recordOfflineRoster==='function' && typeof replaceRoster==='function') {
+            if (onlyOwnProfile && result.user) {
+                // Não reutilizar dados administrativos em uma sessão com acesso só à própria ficha.
+                db = {users:[result.user], events:[], tempos:[], ranking:[], notifications:[], auditLog:[], x1_duels:[],
+                    config:{phone:'',allowAllIDs:false,categories:window.DHNDCategories.withEnduro(DEFAULT_CATS)}};
+                offlineAuthorityUid = '';
+                rosterState = window.DHNDRoster.capture(db.users);
+                rosterStatus = 'unavailable';
+            } else if (result.user && DB_KEY===root && typeof recordOfflineRoster==='function' && typeof replaceRoster==='function') {
                 // This read was authenticated, uncached, and tied to the same Firebase account.
                 // Reuse the confirmed roster to prepare offline admission immediately.
                 replaceRoster(users);
@@ -2556,32 +2567,18 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
             if (!sameSession()) return false;
             const messages = {
                 'profile/timeout':'O CADASTRO DEMOROU A CARREGAR. TENTE NOVAMENTE. [CAD-TEMPO]',
-                'profile/denied':'LOGIN VALIDADO, MAS O CADASTRO ESTÁ INDISPONÍVEL PARA ESTA CONTA. FALE COM O SUPORTE. [CAD-ACESSO]'
+                'profile/denied':'CADASTRO NÃO CONFIRMADO. SOLICITE A VERIFICAÇÃO AO SUPER ADM. [CAD-ACESSO]'
             };
             toast(messages[error.code] || 'LOGIN VALIDADO, MAS O CADASTRO NÃO CARREGOU. CONFIRA A CONEXÃO E TENTE NOVAMENTE. [CAD-REDE]', 'error');
             return false;
         }
     }
     if (!result.user) {
-        if (result.code === 'profile/missing') {
-            try {
-                if (await offerPendingRegistration(cpfClean, account)) return true;
-            } catch (error) {
-                if (!sameSession()) return false;
-                const messages = {
-                    'registration/archive':'LOGIN VALIDADO. VOLTE À TEMPORADA ATUAL PARA CONCLUIR SEU CADASTRO. [CAD-ANO]',
-                    'registration/policy':'LOGIN VALIDADO. CADASTRO TEMPORARIAMENTE INDISPONÍVEL. AGUARDE E TENTE NOVAMENTE. [CAD-PAUSA]',
-                    'registration/form':'LOGIN VALIDADO. ATUALIZE O APLICATIVO PARA ABRIR O CADASTRO. [CAD-TELA]'
-                };
-                toast(messages[error?.code] || 'LOGIN VALIDADO. NÃO FOI POSSÍVEL VERIFICAR O CADASTRO AGORA. TENTE NOVAMENTE. [CAD-SERVIÇO]', 'error');
-                return false;
-            }
-        }
         if (!sameSession()) return false;
         toast(result.code === 'profile/missing'
             ? 'LOGIN VALIDADO, MAS O CADASTRO NÃO FOI ENCONTRADO. FALE COM O SUPORTE. [CAD-AUSENTE]'
             : result.code === 'profile/pending'
-            ? 'LOGIN VALIDADO. SEU CADASTRO ANTIGO AGUARDA VERIFICAÇÃO. AGUARDE A LIBERAÇÃO. [CAD-PENDENTE]'
+            ? 'CONFIRME SUA IDENTIDADE COM O SUPER ADM E USE O CÓDIGO DE LIBERAÇÃO NO CAMPO SENHA.'
             : 'LOGIN VALIDADO, MAS HÁ UMA DIVERGÊNCIA NO CADASTRO. FALE COM O SUPORTE. [CAD-VINCULO]', 'error');
         return false;
     }
@@ -2655,82 +2652,55 @@ window.cadastrar = async function() {
     if (!validarCPF(cpfClean)) return toast('CPF INVÁLIDO! VERIFIQUE.', 'error');
     if (pass.length < 6) return toast('A SENHA DEVE TER NO MÍNIMO 6 CARACTERES', 'error');
     if (pass !== confirmInput.value) return toast('AS SENHAS NÃO COINCIDEM. CONFIRA OS DOIS CAMPOS.', 'error');
-    if (!auth || DB_KEY !== loginProfileRoot() ||
-        (!rosterReady() && !matchesRegistrationSession(auth.currentUser, cpfClean))) {
-        return toast('AGUARDE A ATUALIZAÇÃO DOS CADASTROS ANTES DE CRIAR A CONTA.', 'error');
+    if (!auth || DB_KEY !== loginProfileRoot() || !maintenanceOnlineReady()) {
+        return toast('ENTRE ONLINE NA TEMPORADA ATUAL PARA CONCLUIR O CADASTRO.', 'error');
     }
-    if (rosterReady() && db.users.some(user => cleanCPF(user.cpf) === cpfClean)) {
-        return toast('CPF JÁ CADASTRADO. ENTRE COM SUA SENHA.', 'error');
+    const activation = document.getElementById('cad-activation');
+    const code = activation.value.trim();
+    if (!/^ATIVAR-[A-Za-z0-9_-]{22}$/.test(code)) {
+        return toast('PEÇA O CÓDIGO DE LIBERAÇÃO AO SUPER ADM E COLE NO CADASTRO.', 'error');
     }
-
-    const email = cpfClean + '@dhpe.com.br';
+    const profile = {nome, tel, city, uf, gender, cat, nasc, cbc};
     const button = document.getElementById('btn-confirmar-cadastro');
     registrationAccountSaving = true;
-    if (button) button.disabled = true;
-    toast('CRIANDO CONTA...', 'info');
+    button.disabled = true;
+    let changed = false;
     try {
-        let credential;
-        let created = false;
-        if (matchesRegistrationSession(auth.currentUser, cpfClean)) {
-            // Entrar novamente comprova que a senha confirmada pertence à conta pendente.
-            credential = await auth.signInWithEmailAndPassword(email, pass);
-        } else {
-            try {
-                credential = await auth.createUserWithEmailAndPassword(email, pass);
-                created = true;
-            } catch (error) {
-                if (error.code !== 'auth/email-already-in-use') throw error;
-                credential = await auth.signInWithEmailAndPassword(email, pass);
-            }
+        if (!registrationGrant || registrationGrant.cpf !== cpfClean || registrationGrant.code !== code ||
+            registrationGrant.fields !== JSON.stringify(profile) || registrationGrant.expires <= Date.now()) {
+            registrationGrant = null;
+            const grant = await requestTemporaryPasswordReset(cpfClean,code,{kind:'new',profile});
+            registrationGrant = {...grant,cpf:cpfClean,code,fields:JSON.stringify(profile),expires:Date.now()+5*60000};
         }
-        const account = credential.user;
-        if (!matchesRegistrationSession(account, cpfClean)) {
-            return toast('SESSÃO NÃO CONFIRMADA. ENTRE NOVAMENTE.', 'error');
-        }
-        const allowed = await authorizeRegistration(cpfClean, account, created);
-        if (!allowed) return toast('NÃO FOI POSSÍVEL CONCLUIR ESTE CADASTRO. CONFIRA SUA CONTA OU FALE COM O SUPORTE.', 'error');
-        if (!maintenanceAllowsApp() || DB_KEY !== loginProfileRoot()) {
-            return toast('CADASTRO PAUSADO. ENTRE NOVAMENTE PARA CONCLUIR.', 'error');
-        }
-        openPendingRegistrationForm(cpfClean, account);
-        if (!await waitForRegistrationRoster(cpfClean, account)) {
-            return toast('CONTA VALIDADA. AGUARDE A ATUALIZAÇÃO E TENTE CONFIRMAR O CADASTRO NOVAMENTE.', 'error');
-        }
-        if (db.users.some(user => user.uid === account.uid || cleanCPF(user.cpf) === cpfClean)) {
-            return toast('JÁ EXISTE UM CADASTRO VINCULADO. ENTRE COM SUA SENHA OU FALE COM O SUPORTE.', 'error');
-        }
-
-        const user = {
-            uid:account.uid, nome, cpf, tel, city, uf, gender, cat, nasc, team:'', cbc,
-            role:'USER', inscricoes:[], selfie:null, allowedEvts:[], idReleased:false, filiadoPE:false
-        };
-        if (!await saveDB('users', {create:user})) return;
-        pendingRegistrationIdentity = null;
-        document.getElementById('cad-pass').value = '';
-        confirmInput.value = '';
+        const {resetCode,uid,receipt} = registrationGrant;
+        if (cleanCPF(document.getElementById('cad-cpf').value) !== cpfClean || !maintenanceAllowsApp()) return;
+        await auth.confirmPasswordReset(resetCode,pass);
+        changed = true;
+        clearSignupSecrets();
+        const {user} = await auth.signInWithEmailAndPassword(cpfClean+'@dhpe.com.br',pass);
+        if (user.uid !== uid || !matchesRegistrationSession(user,cpfClean)) throw new Error('Sessão divergente');
         const remember = document.getElementById('login-remember')?.checked ?? false;
-        if (!matchesRegistrationSession(account, cpfClean) || !await finishLogin(cpfClean, remember)) {
-            return toast('CADASTRO SALVO. ENTRE COM SUA SENHA PARA ACESSAR O APP.');
+        for (const id of ['cad-nome','cad-cpf','cad-tel','cad-city','cad-cbc','cad-nasc','cad-cat-age','cad-cat-final']) {
+            document.getElementById(id).value = '';
         }
-        try {
-            await requestRegistrationAction('registration-finish', cpfClean, account);
-        } catch (_) {
-            // O perfil já foi confirmado; uma próxima entrada continua sendo possível.
-        }
-        if (matchesRegistrationSession(account, cpfClean)) {
-            toast('CADASTRO REALIZADO COM SUCESSO!');
-            try {
-                await window.enviarNotificacao('Novo atleta cadastrado no sistema: ' + nome + ' (' + city + '-' + uf + ').', 'ADMIN', null, null);
-            } catch (_) {}
-        }
+        await finishActivation(user,cpfClean,remember,receipt,profile);
     } catch (error) {
-        const message = error?.code === 'auth/user-disabled'
-            ? 'O ACESSO DESTA CONTA ESTÁ DESATIVADO. FALE COM O SUPORTE.'
-            : 'NÃO FOI POSSÍVEL CONCLUIR A CONTA. CONFIRA A SENHA E TENTE NOVAMENTE OU FALE COM O SUPORTE.';
-        toast(message, 'error');
+        if (changed) {
+            mostrarLoginInicial();
+            return toast('SENHA DEFINIDA. PEÇA AO SUPER ADM QUE CONFIRA A LIBERAÇÃO DO CADASTRO.', 'error');
+        }
+        if (['auth/weak-password','auth/password-does-not-meet-requirements'].includes(error?.code)) {
+            return toast('ESCOLHA UMA SENHA MAIS FORTE E CONFIRME DE NOVO.', 'error');
+        }
+        if (error?.code === 'functions/invalid-argument') return toast('CONFIRA NOME, WHATSAPP, CIDADE, DATA E CATEGORIA.', 'error');
+        if (['functions/permission-denied','auth/invalid-action-code','auth/expired-action-code'].includes(error?.code)) {
+            registrationGrant = null;
+            return toast('CONFIRA O CPF E A LIBERAÇÃO. SE EXPIROU, PEÇA OUTRA AO SUPER ADM.', 'error');
+        }
+        toast('NÃO FOI POSSÍVEL CONFIRMAR O CADASTRO. CONFIRA A INTERNET E TENTE NOVAMENTE.', 'error');
     } finally {
         registrationAccountSaving = false;
-        if (button) button.disabled = false;
+        button.disabled = false;
     }
 };
 
@@ -2754,7 +2724,7 @@ window.recuperarComChave = async function() {
     const button = document.getElementById('btn-recover-key');
     if (loginInProgress || button.disabled) return;
     if (!/^\d{11}$/.test(cpf) || !/^CHAVE-[A-Za-z0-9_-]{22}$/.test(code)) {
-        return toast('CONFIRA O CPF E A CHAVE DE RECUPERAÇÃO GERADA NO PERFIL.', 'error');
+        return toast('CONFIRA O CPF E A CHAVE GERADA NO CADASTRO OU NO PERFIL.', 'error');
     }
     button.disabled = true;
     try {
@@ -2983,8 +2953,7 @@ window.gerarMinhaChaveRecuperacao = async function() {
         await account.reauthenticateWithCredential(credential);
         await account.getIdToken(true);
         if (getAuthenticatedProfileAccount(loggedUser) !== account || currentTab !== 'profile') return;
-        const issue = firebase.app().functions('us-central1').httpsCallable('issueAthleteTemporaryLogin');
-        const {data} = await issue({action:'recovery-key', cpf:cleanCPF(profile.cpf)});
+        const data = await accountAction(account,{action:'recovery-key', cpf:cleanCPF(profile.cpf)});
         if (getAuthenticatedProfileAccount(loggedUser) !== account || currentTab !== 'profile') return;
         if (typeof data?.code !== 'string' || !/^CHAVE-[A-Za-z0-9_-]{22}$/.test(data.code)) throw new Error('Chave inválida');
         display.textContent = data.code;
@@ -6482,6 +6451,7 @@ window.openEditUserModal = function(cpf){
         document.getElementById('super-edit-nasc').value = u.nasc || ""; if(document.getElementById('super-edit-cbc')) document.getElementById('super-edit-cbc').value = u.cbc || "";
         const catSelect = document.getElementById('super-edit-cat'); const allCats = db.config.categories.filter(c => c.active).sort((a, b) => comparePublicCategories(a.name, b.name)); catSelect.innerHTML = allCats.map(c => `<option value="${c.name}">${window.DHNDCategories.categoryLabel(c.name)}</option>`).join('');
         document.getElementById('super-edit-temp-pass-display').textContent = '';
+        document.getElementById('btn-issue-athlete-temp-login').textContent = u.uid ? 'GERAR CÓDIGO TEMPORÁRIO (5 MIN)' : 'LIBERAR ACESSO (5 MIN)';
         catSelect.value = u.cat; openModal('modal-super-edit'); 
     } 
 };
@@ -6505,65 +6475,78 @@ window.saveSuperEdit = async function() {
     } 
 };
 
-window.gerarCodigoCadastroIncompleto = async function() {
+function prepareAccessCode(fromEditor) {
     const account = getAuthenticatedProfileAccount(loggedUser);
-    if (!account || !isSuperAdmin(loggedUser)) return toast('APENAS O SUPER ADM PODE GERAR ESTE CÓDIGO.', 'error');
-    const input = document.getElementById('adm-incomplete-cpf');
+    if (!account || !isSuperAdmin(loggedUser) || DB_KEY !== loginProfileRoot()) {
+        return toast('ENTRE COMO SUPER ADM NA TEMPORADA ATUAL.', 'error');
+    }
+    const field = id => document.getElementById(id);
+    const input = field(fromEditor ? 'super-edit-old-cpf' : 'adm-incomplete-cpf');
+    const button = field(fromEditor ? 'btn-issue-athlete-temp-login' : 'btn-issue-incomplete-code');
+    const display = field(fromEditor ? 'super-edit-temp-pass-display' : 'adm-incomplete-code');
+    const help = field(fromEditor ? 'super-edit-temp-help' : 'adm-incomplete-help');
     const cpf = cleanCPF(input.value);
-    const button = document.getElementById('btn-issue-incomplete-code');
-    const display = document.getElementById('adm-incomplete-code');
+    const same = () => cleanCPF(input.value) === cpf && isSuperAdmin(loggedUser) &&
+        getAuthenticatedProfileAccount(loggedUser) === account && DB_KEY === loginProfileRoot() &&
+        (!fromEditor || cleanCPF(field('super-edit-cpf').value) === cpf);
     if (button.disabled) return;
-    if (!/^\d{11}$/.test(cpf)) return toast('INFORME O CPF DO ATLETA.', 'error');
-    button.disabled = true;
     display.textContent = '';
-    try {
-        const issue = firebase.app().functions('us-central1').httpsCallable('issueAthleteTemporaryLogin');
-        const {data} = await issue({cpf, format:'pin'});
-        if (!isSuperAdmin(loggedUser) || getAuthenticatedProfileAccount(loggedUser) !== account || cleanCPF(input.value) !== cpf) return;
-        if (typeof data?.code !== 'string' || !/^\d{6}$/.test(data.code)) throw new Error('Código inválido');
-        display.textContent = data.code;
-        toast('CÓDIGO GERADO. INFORME AO ATLETA PARA CONCLUIR O CADASTRO.');
-    } catch (error) {
-        toast(error?.code === 'functions/failed-precondition'
-            ? 'O CPF NÃO POSSUI UMA CONTA E UM CADASTRO PENDENTE AUTORIZADO.'
-            : 'NÃO FOI POSSÍVEL GERAR O CÓDIGO. TENTE NOVAMENTE.', 'error');
-    } finally {
-        button.disabled = false;
+    if (!/^\d{11}$/.test(cpf) || !same()) return toast('CONFIRA O CPF ORIGINAL DO ATLETA.', 'error');
+    const found = db.users.filter(p => cleanCPF(p.cpf) === cpf);
+    const athlete = found[0];
+    if (found.length > 1 || (fromEditor && !athlete)) return toast('CONFIRA SE HÁ CADASTROS AUSENTES OU DUPLICADOS.', 'error');
+    if (athlete && (athlete.uid === account.uid || isSuperAdmin(athlete) || athlete.role === 'ORGANIZER' || athlete.disabled || athlete.active === false)) {
+        return toast('CÓDIGO EXCLUSIVO PARA CONTAS ATIVAS DE ATLETAS.', 'error');
     }
-};
+    const kind = !athlete ? 'new' : !athlete.uid ? 'legacy' : 'linked';
+    const messages = {
+        'recent-admin':'ENTRE NOVAMENTE COMO SUPER ADM E LIBERE O ACESSO EM ATÉ 5 MINUTOS.',
+        'protected':'CONTA PROTEGIDA OU DESATIVADA. CONFIRA O CADASTRO COM O SUPORTE.',
+        'no-account':'A CONTA VINCULADA NÃO FOI ENCONTRADA. SOLICITE A CONFERÊNCIA DO VÍNCULO.',
+        'unlinked':'ATUALIZE A LISTA E ABRA A FICHA NOVAMENTE PARA LIBERAR O ACESSO.',
+        'check-registration':'CONFIRA SE HÁ DUPLICIDADE OU DIVERGÊNCIA ENTRE A CONTA E O CADASTRO.'
+    };
+    const send = async () => {
+        if (!same() || button.disabled || !maintenanceOnlineReady()) return;
+        button.disabled = true;
+        try {
+            if (kind !== 'linked') {
+                const available = await activationReady();
+                if (!same() || document.hidden) return;
+                if (!available) {
+                    help.textContent = 'LIBERAÇÃO TEMPORARIAMENTE INDISPONÍVEL. CONFIRA A CONEXÃO E A ATUALIZAÇÃO DAS DUAS FUNÇÕES NO FIREBASE.';
+                    return toast(help.textContent, 'error');
+                }
+            }
+            const operation = kind === 'linked' ? {cpf,format:'pin'} : {cpf,action:'approve-activation',kind,verified:true};
+            const data = await accountAction(account,operation);
+            if (!same() || document.hidden) return;
+            const pattern = kind==='linked' ? /^\d{6}$/ : /^ATIVAR-[A-Za-z0-9_-]{22}$/;
+            if (!pattern.test(data?.code || '')) throw new Error('Resposta inválida');
+            const where = kind === 'new' ? 'Criar nova conta → Código de liberação' : 'Acessar conta → Senha';
+            help.textContent = 'CPF final ' + cpf.slice(-4) + ' · ' + where + '. Um uso em até 5 minutos.';
+            display.textContent = data.code;
+            toast('CÓDIGO GERADO. ENTREGUE SOMENTE AO ATLETA IDENTIFICADO.');
+        } catch (error) {
+            if (!same()) return;
+            help.textContent = messages[error?.reason] || (error?.code === 'functions/permission-denied'
+                ? 'ENTRE NOVAMENTE NA CONTA DO SUPER ADM.'
+                : 'NÃO FOI POSSÍVEL CONFIRMAR. VERIFIQUE A CONEXÃO E O SERVIÇO DE RECUPERAÇÃO.');
+            toast(help.textContent, 'error');
+        } finally {
+            button.disabled = false;
+        }
+    };
+    if (kind === 'linked') return send();
+    const purpose = kind === 'new' ? 'criar a conta' : 'ativar o acesso ao cadastro antigo';
+    showConfirm('CONFIRMAR IDENTIDADE',
+        'Você conferiu a identidade do atleta de CPF final <b>' + cpf.slice(-4) + '</b> pessoalmente ou por um contato já validado? ' +
+        'O código permite ' + purpose + ' e definir uma senha. Entregue somente ao titular.',
+        '<i class="fas fa-user-shield"></i>', confirmed => { if (confirmed) void send(); });
+}
 
-window.gerarSenhaTemporaria = async function() {
-    const account = getAuthenticatedProfileAccount(loggedUser);
-    if (!isSuperAdmin(loggedUser) || !account) {
-        return toast('ENTRE NOVAMENTE COMO ADMINISTRADOR PARA GERAR UM CÓDIGO.', 'error');
-    }
-
-    const selection = document.getElementById('super-edit-old-cpf');
-    const display = document.getElementById('super-edit-temp-pass-display');
-    const button = document.getElementById('btn-issue-athlete-temp-login');
-    const cpf = cleanCPF(selection.value);
-    if (!/^\d{11}$/.test(cpf) || !db.users.some(user => cleanCPF(user.cpf) === cpf)) {
-        return toast('CADASTRO DO ATLETA NÃO ENCONTRADO.', 'error');
-    }
-    if (button.disabled) return;
-
-    button.disabled = true;
-    display.textContent = '';
-    try {
-        const issue = firebase.app().functions('us-central1').httpsCallable('issueAthleteTemporaryLogin');
-        const {data} = await issue({cpf, format:'pin'});
-        if (getAuthenticatedProfileAccount(loggedUser) !== account || cleanCPF(selection.value) !== cpf) return;
-        if (typeof data?.code !== 'string' || !/^\d{6}$/.test(data.code)) throw new Error('Código temporário inválido');
-        display.textContent = data.code;
-        toast('CÓDIGO TEMPORÁRIO GERADO. VÁLIDO POR 5 MINUTOS PARA UM ACESSO.');
-    } catch (error) {
-        toast(error?.code === 'functions/failed-precondition'
-            ? 'O CÓDIGO ESTÁ DISPONÍVEL PARA ATLETAS COM CONTA ATIVA VINCULADA AO CPF.'
-            : 'NÃO FOI POSSÍVEL GERAR O CÓDIGO TEMPORÁRIO. TENTE NOVAMENTE OU FALE COM O SUPORTE.', 'error');
-    } finally {
-        button.disabled = false;
-    }
-};
+window.gerarCodigoCadastroIncompleto = function() { return prepareAccessCode(false); };
+window.gerarSenhaTemporaria = function() { return prepareAccessCode(true); };
 
 window.toggleFiliacaoPE = function(cpf) {
     if(!isSuperAdmin(loggedUser)) return toast("APENAS O SUPER ADMIN PODE ALTERAR", "error");

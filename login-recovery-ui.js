@@ -6,7 +6,7 @@
 
     field('btn-acessar').onclick = async () => {
         if (loginInProgress) return false;
-        const resemblesCode = /^(?:\d{6}|DHND-[A-Za-z0-9_-]{22})$/.test(field('login-pass').value.trim());
+        const resemblesCode = /^(?:\d{6}|(?:DHND|ATIVAR)-[A-Za-z0-9_-]{22})$/.test(field('login-pass').value.trim());
         help.hidden = true;
         const success = await window.fazerLogin();
         if (success && temporaryPasswordSetup) {
@@ -17,23 +17,86 @@
         return success;
     };
 
-    field('btn-issue-athlete-temp-login').onclick = async () => {
-        const cpf = cleanCPF(field('super-edit-old-cpf').value);
-        const athlete = db.users.find(user => user && cleanCPF(user.cpf) === cpf);
-        const account = getAuthenticatedProfileAccount(loggedUser);
-        if (account && athlete && (athlete.uid === account.uid || isSuperAdmin(athlete) || athlete.role === 'ORGANIZER')) {
-            toast('O CÓDIGO É EXCLUSIVO PARA ATLETAS. PARA CONTA ADMINISTRATIVA, FALE COM O RESPONSÁVEL PELO SISTEMA.', 'error');
-            return;
+    async function copyText(output, message) {
+        const value = output.textContent;
+        if (!value) return;
+        try {
+            await navigator.clipboard.writeText(value);
+            if (output.textContent === value) message.textContent = 'Copiado. Guarde em local seguro.';
+        } catch (_) {
+            if (output.textContent !== value) return;
+            const range = document.createRange();
+            range.selectNodeContents(output);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            message.textContent = 'Selecione o texto e use Copiar.';
         }
-        await window.gerarSenhaTemporaria();
-    };
+    }
 
-    // O modal é reutilizado para vários atletas. Exiba o sufixo junto ao código retornado.
-    const display = field('super-edit-temp-pass-display');
-    new MutationObserver(() => {
-        const cpf = cleanCPF(field('super-edit-old-cpf').value);
-        field('super-edit-temp-help').textContent = display.textContent && cpf
-            ? 'Código para o atleta de CPF final ' + cpf.slice(-4) + '. Use esse mesmo CPF no login.'
-            : 'O atleta deve usar o mesmo CPF selecionado aqui.';
-    }).observe(display, {childList:true});
+    const dialog = field('cad-recovery-dialog');
+    const output = field('cad-key-display');
+    const copy = field('cad-key-copy');
+    const done = field('cad-key-done');
+    const status = field('cad-copy-status');
+    const info = field('cad-key-info');
+    copy.onclick = () => copyText(output,status);
+    done.onclick = () => dialog.close();
+    window.showRegistrationKey = (value,uid) => new Promise(resolve => {
+        if (!uid || auth?.currentUser?.uid !== uid) return resolve();
+        const visible = !!value && !document.hidden;
+        info.textContent = visible
+            ? 'Cadastro confirmado. Guarde esta chave de uso único para “Esqueci minha senha”. Ela só será exibida agora. Não a envie ao suporte.'
+            : 'Cadastro confirmado. Para obter sua chave, acesse Perfil e escolha Gerar chave de recuperação.';
+        output.textContent = visible ? value : '';
+        output.style.padding = visible ? '12px' : '0';
+        status.textContent = '';
+        copy.hidden = !visible;
+        copy.style.display = visible ? '' : 'none';
+        done.textContent = visible ? 'JÁ GUARDEI A CHAVE' : 'CONTINUAR';
+        const timeout = setTimeout(() => dialog.close(), 5 * 60 * 1000);
+        const unsubscribe = auth.onAuthStateChanged(user => {
+            if (user?.uid !== uid && dialog.open) dialog.close();
+        });
+        dialog.onclose = () => {
+            clearTimeout(timeout);
+            unsubscribe?.();
+            output.textContent = '';
+            status.textContent = '';
+            dialog.onclose = null;
+            resolve();
+        };
+        dialog.showModal();
+        (visible ? copy : done).focus();
+    });
+
+    const codes = ['super-edit-temp-pass-display','adm-incomplete-code'];
+    for (const id of codes) {
+        const display = field(id), button = field(id+'-copy');
+        const help = field(id==='adm-incomplete-code' ? 'adm-incomplete-help' : 'super-edit-temp-help');
+        const original = help.textContent;
+        let timeout;
+        button.onclick = () => copyText(display, {set textContent(message) { toast(message); }});
+        const update = () => {
+            clearTimeout(timeout);
+            const visible = !!display.textContent;
+            button.hidden = !visible;
+            button.style.display = visible ? 'inline-block' : 'none';
+            if (visible) timeout = setTimeout(() => { display.textContent=''; }, 5 * 60 * 1000);
+            else help.textContent = original;
+        };
+        new MutationObserver(update).observe(display,{childList:true});
+        update();
+    }
+    field('super-edit-cpf').addEventListener('input', () => { field(codes[0]).textContent = ''; });
+    const hideCodes = () => {
+        for (const id of codes) field(id).textContent = '';
+        if (dialog.open) dialog.close();
+        clearProfileRecoveryKey();
+    };
+    window.addEventListener('pagehide',hideCodes);
+    document.addEventListener('visibilitychange',() => {
+        if (document.hidden) hideCodes();
+    });
+    auth?.onAuthStateChanged(() => { for (const id of codes) field(id).textContent = ''; });
 })();
