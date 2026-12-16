@@ -583,7 +583,7 @@ function setupAutoSave() {
     elements.forEach(el => {
         if(!el.id) return;
         const ignoreList = ['login-cpf', 'login-pass', 'rec-cpf', 'adm-incomplete-cpf', 'cad-nome', 'cad-cpf', 'cad-tel', 'cad-city', 'cad-uf', 'cad-gender', 'cad-nasc', 'cad-cat-override', 'cad-sec-a', 'cad-pass', 'adm-pass-check', 'prof-current-pass', 'prof-new-pass', 'backup-input-file', 'adm-res-idx-edit', 'adm-res-id', 'adm-evt-id-edit', 'adm-org-selected-cpf', 'super-edit-old-cpf', 'adm-edit-user-search', 'adm-cfg-search', 'adm-org-search', 'cad-cbc', 'prof-edit-cbc', 'super-edit-cbc'];
-        if(ignoreList.includes(el.id) || el.id === 'login-code') return;
+        if(ignoreList.includes(el.id) || el.id === 'login-code' || el.id.startsWith('adm-registration-')) return;
         const savedVal = localStorage.getItem('autosave_' + el.id);
         if(savedVal !== null) { if(el.type === 'checkbox') el.checked = (savedVal === 'true'); else el.value = savedVal; }
     
@@ -1351,19 +1351,37 @@ async function saveRosterChanges(options) {
     }
     const root = DB_KEY;
     const ref = database.ref(root + '/users');
-    const plan = window.DHNDRoster.plan(rosterState, db.users, {...options, createKey:options.create ? ref.push().key : null});
-    if (plan.invalid) {
+    const registration = options.registration;
+    const plan = registration ? null : window.DHNDRoster.plan(rosterState, db.users, {...options, createKey:options.create ? ref.push().key : null});
+    if (plan?.invalid) {
         rejectLocalEdits();
         return fail('O CADASTRO MUDOU OU NÃO ESTÁ DISPONÍVEL. ATUALIZE A TELA E TENTE NOVAMENTE.');
     }
-    if (!plan.changes.length && !plan.create && !plan.remove && !plan.restore) return true;
+    if (plan && !plan.changes.length && !plan.create && !plan.remove && !plan.restore) return true;
     const sameSession = () => DB_KEY === root && maintenanceAllowsApp() && (typeof maintenanceOnlineReady!=='function' || maintenanceOnlineReady()) && rosterConnected && navigator.onLine !== false &&
         (uid ? auth?.currentUser?.uid === uid : !auth?.currentUser && loggedUser && cleanCPF(loggedUser.cpf) === cpf);
     try {
         // Carrega o nó no SDK antes da transação, que pode começar sem dados locais.
         await awaitWithTimeout(ref.get(), 12000, 'roster/read-timeout', 'Cadastro ainda não sincronizado');
         if (!sameSession()) throw new Error('Sessão ou conexão mudou');
-        const transaction = ref.transaction(current => sameSession() ? window.DHNDRoster.apply(current, plan) : undefined, undefined, false);
+        let confirmedEvent;
+        if (registration) {
+            if (!manualRegistrationAccount(registration.eventId)) return fail('SEM PERMISSÃO PARA ESTA ETAPA.');
+            const snapshot = await awaitWithTimeout(database.ref(root + '/events').get(), 12000,
+                'registration/event-timeout', 'Etapa ainda não confirmada');
+            confirmedEvent = manualRegistrationEvent(registration.eventId, snapshot.val());
+            if (!sameSession() || !confirmedEvent) return fail('ETAPA INDISPONÍVEL PARA INSCRIÇÕES.');
+            if (loggedUser.role === 'ORGANIZER' && !assignedToRegistrationEvent(loggedUser, registration.eventId)) {
+                if (await window.dhndMaintenance.confirmAdminAccess() !== true || !sameSession()) {
+                    return fail('SEM PERMISSÃO PARA ESTA ETAPA.');
+                }
+            }
+        }
+        const transaction = ref.transaction(current => {
+            if (!sameSession()) return;
+            if (registration) return applyManualRegistration(current, registration, confirmedEvent, cpf, uid);
+            return window.DHNDRoster.apply(current, plan);
+        }, undefined, false);
         const result = await awaitWithTimeout(transaction, 20000, 'roster/write-timeout', 'Gravação ainda sem confirmação');
         if (!result.committed) {
             if (DB_KEY === root) {
@@ -1372,7 +1390,13 @@ async function saveRosterChanges(options) {
             }
             return fail('O CADASTRO MUDOU EM OUTRO DISPOSITIVO. CONFIRA A LISTA ATUALIZADA ANTES DE TENTAR NOVAMENTE.');
         }
-        return sameSession();
+        if (!sameSession()) return false;
+        if (registration) {
+            replaceRoster(result.snapshot.val());
+            cacheDatabase();
+            refreshCurrentView();
+        }
+        return true;
     } catch (error) {
         if (DB_KEY === root) {
             rejectLocalEdits();
@@ -9151,11 +9175,219 @@ if(restoredDb && Array.isArray(restoredDb.users)) { showConfirm("RESTAURAR DADOS
 // ==========================================================
 // FUNÇÕES DE GERENCIAMENTO DE INSCRIÇÕES E STATUS
 // ==========================================================
+let manualRegistrationSaving = false;
+
+function assignedToRegistrationEvent(actor, id) {
+    return !!id && actor?.role === 'ORGANIZER' && Array.isArray(actor.allowedEvts) &&
+        actor.allowedEvts.some(assigned => String(assigned) === id);
+}
+
+function manualRegistrationAccount(id, actor = loggedUser) {
+    if (DB_KEY.includes('archive') || !actor || !loggedUser) return null;
+    const account = getAuthenticatedProfileAccount(actor);
+    if (!account || getAuthenticatedProfileAccount(loggedUser) !== account) return null;
+    if (isSuperAdmin(actor)) return account;
+    return actor.uid === account.uid && actor.role === 'ORGANIZER' &&
+        (!id || assignedToRegistrationEvent(actor, id)) ? account : null;
+}
+
+function manualRegistrationEvent(id, source = db.events) {
+    if (!id || id === 'ALL' || !manualRegistrationAccount(id)) return null;
+    const matches = Object.values(source || {}).filter(event => event && String(event.id) === id);
+    const event = matches.length === 1 && matches[0];
+    if (!event || !window.DHNDSeasons.inYear(event, SYSTEM_YEAR, DB_KEY) ||
+        event.status !== 'OPEN' || inscricoesEstaoEncerradas(event)) return null;
+    const end = getEventoEndDate(event);
+    return end && new Date() > end ? null : event;
+}
+
+function manualRegistrationCatalog(event) {
+    return event.type === 'NON_OFFICIAL' ? nonOfficialRegistrationCategories(event) : officialExtraRegistrationCategories(event);
+}
+
+function manualRegistrationChoices(event, athlete, catalog = manualRegistrationCatalog(event)) {
+    const entries = (athlete.inscricoes || []).filter(item => String(item.id) === String(event.id));
+    if (entries.length >= 3) return [];
+    const used = new Set(entries.map(item => registrationCategoryName(item.extraCat || athlete.cat)));
+    const choices = catalog.filter(category => !used.has(category.name))
+        .map(category => ({value:'categoria:' + category.name, label:category.name, extraCat:window.normalizeCatName(category.name)}));
+    if (event.type !== 'NON_OFFICIAL' && typeof athlete.cat === 'string' && athlete.cat.trim() && !entries.some(item => !item.extraCat) &&
+        !used.has(registrationCategoryName(athlete.cat)) &&
+        window.isCarteirinhaLiberada(athlete)) {
+        const duplicate = choices.findIndex(item => registrationCategoryName(item.extraCat) === registrationCategoryName(athlete.cat));
+        if (duplicate >= 0) choices.splice(duplicate, 1);
+        choices.unshift({value:'principal', label:athlete.cat + ' (principal)', extraCat:null});
+    }
+    return choices;
+}
+
+function findRegistrationAthlete(cpf) {
+    cpf = cleanCPF(cpf);
+    if (!/^\d{11}$/.test(cpf)) return null;
+    const matches = db.users.filter(user => cleanCPF(user.cpf) === cpf);
+    return matches.length === 1 ? matches[0] : null;
+}
+
+// Revalida o responsável e o atleta a cada tentativa da transação. Somente
+// as inscrições do cadastro escolhido entram na gravação, sem rascunhos locais.
+function applyManualRegistration(raw, request, confirmedEvent, cpf, uid) {
+    const actor = selectAuthenticatedProfile(raw, cpf, uid).user;
+    const id = request.eventId;
+    const localEvent = manualRegistrationEvent(id);
+    if (!confirmedOfflineProfile(raw, cpf, uid) || !manualRegistrationAccount(id, actor) ||
+        !localEvent || !confirmedEvent || String(confirmedEvent.id) !== id ||
+        localEvent.type !== confirmedEvent.type || inscricoesEstaoEncerradas(confirmedEvent)) return;
+    const current = raw?.[request.key];
+    if (!current || cleanCPF(current.cpf) !== request.cpf || (current.uid || '') !== request.uid ||
+        Object.values(raw).filter(u => u && cleanCPF(u.cpf) === request.cpf).length !== 1) return;
+    const state = window.DHNDRoster.capture({[request.key]:current});
+    const athlete = state.users[0];
+    if (!athlete || !athlete.nome) return;
+    const choice = manualRegistrationChoices(confirmedEvent, athlete).find(item => item.value === request.category);
+    if (!choice || registrationCategoryName(choice.extraCat || athlete.cat) !== request.categoryName ||
+        !manualRegistrationChoices(localEvent, athlete).some(item => item.value === choice.value)) return;
+    athlete.inscricoes = [...(athlete.inscricoes || []), {
+        id:confirmedEvent.id, status:'PENDENTE', date:request.date, extraCat:choice.extraCat
+    }];
+    return window.DHNDRoster.apply(raw, window.DHNDRoster.plan(state, state.users));
+}
+
+function fitManualRegistration() {
+    const modal = document.getElementById('modal-adm-registration');
+    const viewport = window.visualViewport;
+    if (!viewport || modal.style.display !== 'flex') return;
+    modal.style.setProperty('--registration-height', viewport.height + 'px');
+    modal.style.setProperty('--registration-top', viewport.offsetTop + 'px');
+}
+
+window.fecharInscricaoAdministrativa = function() {
+    const modal = document.getElementById('modal-adm-registration');
+    fecharModal(modal.id);
+    window.visualViewport?.removeEventListener('resize', fitManualRegistration);
+    window.visualViewport?.removeEventListener('scroll', fitManualRegistration);
+    delete modal.dataset.eventId;
+    modal.querySelector('form').reset();
+    modal.querySelectorAll('select').forEach(select => select.replaceChildren());
+    document.getElementById('btn-adm-manual-registration').focus({preventScroll:true});
+};
+
+window.listarCategoriasInscricaoAdm = function() {
+    const modal = document.getElementById('modal-adm-registration');
+    const event = manualRegistrationEvent(modal.dataset.eventId);
+    const athlete = findRegistrationAthlete(document.getElementById('adm-registration-athlete').value);
+    const select = document.getElementById('adm-registration-category');
+    const choices = manualRegistrationAccount() && event && athlete ? manualRegistrationChoices(event, athlete) : [];
+    document.getElementById('adm-registration-label').textContent = choices.length
+        ? 'ATLETA · CPF FINAL ' + cleanCPF(athlete.cpf).slice(-4) : 'ATLETA DISPONÍVEL';
+    select.replaceChildren(...choices.map(choice => new Option(choice.label, choice.value)));
+    select.disabled = !choices.length;
+    document.getElementById('adm-registration-submit').disabled = !choices.length || manualRegistrationSaving;
+};
+
+window.listarAtletasInscricaoAdm = function() {
+    const modal = document.getElementById('modal-adm-registration');
+    const event = manualRegistrationEvent(modal.dataset.eventId);
+    const select = document.getElementById('adm-registration-athlete');
+    const previous = select.value;
+    const search = document.getElementById('adm-registration-search').value.trim();
+    const comparable = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const name = comparable(search);
+    const digits = /^[\d .-]+$/.test(search) ? cleanCPF(search) : '';
+    const candidates = [];
+    if (manualRegistrationAccount() && event && rosterReady()) {
+        const catalog = manualRegistrationCatalog(event);
+        const byCpf = new Map();
+        for (const user of db.users) {
+            const cpf = cleanCPF(user.cpf);
+            if (/^\d{11}$/.test(cpf)) byCpf.set(cpf, byCpf.has(cpf) ? null : user);
+        }
+        for (const [cpf, athlete] of byCpf) {
+            if (!athlete?.nome || (name && !comparable(athlete.nome).includes(name) && !(digits && cpf.includes(digits)))) continue;
+            if (manualRegistrationChoices(event, athlete, catalog).length) candidates.push({athlete, cpf});
+        }
+        candidates.sort((a, b) => a.athlete.nome.localeCompare(b.athlete.nome, 'pt-BR'));
+    }
+    const placeholder = candidates.length ? 'SELECIONE O ATLETA' : 'NENHUM ATLETA DISPONÍVEL';
+    select.replaceChildren(new Option(placeholder, ''), ...candidates.map(({athlete, cpf}) =>
+        new Option([athlete.nome, athlete.city, 'CPF final ' + cpf.slice(-4)].filter(Boolean).join(' · '), cpf)));
+    if (candidates.some(candidate => candidate.cpf === previous)) select.value = previous;
+    window.listarCategoriasInscricaoAdm();
+};
+
+window.abrirInscricaoAdministrativa = function() {
+    if (manualRegistrationSaving || !manualRegistrationAccount()) return;
+    if (!maintenanceOnlineReady() || !rosterReady()) return toast('AGUARDE A CONFIRMAÇÃO DOS CADASTROS PELO FIREBASE.', 'error');
+    const eventSelect = document.getElementById('fin-evt-select');
+    const event = manualRegistrationEvent(eventSelect.value);
+    if (!event) {
+        eventSelect.focus();
+        return toast('SELECIONE UMA ETAPA COM INSCRIÇÕES ABERTAS.', 'error');
+    }
+    const modal = document.getElementById('modal-adm-registration');
+    modal.dataset.eventId = String(event.id);
+    const notice = document.getElementById('toast');
+    if (notice?.textContent.includes('SELECIONE UMA ETAPA COM INSCRIÇÕES ABERTAS')) notice.classList.remove('show');
+    document.getElementById('adm-registration-event').textContent = event.t;
+    document.getElementById('adm-registration-search').value = '';
+    document.getElementById('adm-registration-athlete').replaceChildren();
+    window.listarAtletasInscricaoAdm();
+    openModal(modal.id);
+    modal.querySelector('form').scrollTop = 0;
+    fitManualRegistration();
+    window.visualViewport?.addEventListener('resize', fitManualRegistration);
+    window.visualViewport?.addEventListener('scroll', fitManualRegistration);
+    document.getElementById('adm-registration-search').focus({preventScroll:true});
+};
+
+window.salvarInscricaoAdministrativa = async function() {
+    if (manualRegistrationSaving || !manualRegistrationAccount()) return false;
+    if (!maintenanceOnlineReady() || !rosterReady()) {
+        toast('AGUARDE A CONFIRMAÇÃO DOS CADASTROS PELO FIREBASE.', 'error');
+        return false;
+    }
+    const modal = document.getElementById('modal-adm-registration');
+    const event = manualRegistrationEvent(modal.dataset.eventId);
+    const athlete = findRegistrationAthlete(document.getElementById('adm-registration-athlete').value);
+    const selected = document.getElementById('adm-registration-category').value;
+    const choice = event && athlete && manualRegistrationChoices(event, athlete).find(option => option.value === selected);
+    if (!choice || modal.style.display !== 'flex' ||
+        document.getElementById('fin-evt-select').value !== modal.dataset.eventId || !rosterState.keys.has(athlete)) {
+        window.listarAtletasInscricaoAdm();
+        toast('A ETAPA, O ATLETA OU A CATEGORIA MUDOU. CONFIRA A SELEÇÃO.', 'error');
+        return false;
+    }
+    const submit = document.getElementById('adm-registration-submit');
+    const close = document.getElementById('adm-registration-close');
+    submit.disabled = close.disabled = manualRegistrationSaving = true;
+    try {
+        const saved = await saveDB('users', {registration:{
+            eventId:String(event.id), category:choice.value,
+            categoryName:registrationCategoryName(choice.extraCat || athlete.cat),
+            key:rosterState.keys.get(athlete), cpf:cleanCPF(athlete.cpf), uid:athlete.uid || '',
+            date:new Date().toISOString()
+        }});
+        if (!saved) return false;
+        window.logAction('Inscreveu ' + athlete.nome + ' na etapa ' + event.t + ' (' + choice.label + ').');
+        fecharInscricaoAdministrativa();
+        const filter = document.getElementById('inputBuscaAtleta');
+        if (filter) filter.value = '';
+        filterFinList('ALL');
+        toast('INSCRIÇÃO PENDENTE REGISTRADA.');
+        return true;
+    } finally {
+        manualRegistrationSaving = false;
+        close.disabled = false;
+        if (modal.style.display === 'flex') window.listarAtletasInscricaoAdm();
+    }
+};
+
 window.renderInscriptions = function() {
     const evtId = document.getElementById('fin-evt-select').value;
     const listContainer = document.getElementById('fin-list-container');
     if (!listContainer) return;
-    
+    const manualButton = document.getElementById('btn-adm-manual-registration');
+    if (manualButton) manualButton.hidden = !manualRegistrationAccount();
+
     if (!evtId || evtId === "") {
         listContainer.innerHTML = '<div style="padding:15px; text-align:center; color:#999;">Selecione um evento acima.</div>';
         document.getElementById('fin-total-val').innerText = 'Total: 0';
@@ -10768,6 +11000,7 @@ for (const action of [
     'salvarPlacaInscricao','confirmarDeletarLog','confirmarDeletarNotificacao','deletarNotificacao',
     'gerarMinhaChaveRecuperacao','mudarSenhaPerfil','uploadSelfie','iniciarInscricao','redirectFromLockToExtra',
     'confirmarInscricaoExtra','abrirModalPagamento','confirmarInscricaoPendente','enviarComprovanteWhatsApp',
+    'abrirInscricaoAdministrativa','salvarInscricaoAdministrativa',
     'salvarPixX1','delUser','saveSuperEdit','gerarCodigoCadastroIncompleto','gerarSenhaTemporaria',
     'toggleFiliacaoPE','toggleUserId','reCalcCat','applyCatOverride','toggleCategory','saveGlobalConfig',
     'deleteGalleryImage','delEvent','demoteOrg','promoteToOrganizer','importarExcelTempos','deleteRes',
