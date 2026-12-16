@@ -1793,26 +1793,20 @@ function memoryCardMarkup(
 
           <div class="memory-bike-art">
 
-  ${card.image ? `<picture>
-    <source type="image/webp" srcset="${esc(card.image.replace(/\.png$/, '.webp'))}">
-    <img
-      class="memory-bike-photo"
-      src="${esc(card.image)}"
-      alt="${esc(card.brand + ' ' + card.model)}"
-      width="256"
-      height="192"
-      loading="lazy"
-      decoding="async"
-      onerror="
-        this.parentElement.hidden = true;
-        this.parentElement.nextElementSibling.style.display = 'block';
-      "
-    />
-  </picture>` : ''}
+  <img
+    class="memory-bike-photo"
+    src="${esc(card.image || '')}"
+    alt="${esc(card.brand + ' ' + card.model)}"
+    loading="lazy"
+    onerror="
+      this.style.display='none';
+      this.nextElementSibling.style.display='block';
+    "
+  />
 
   <div
     class="memory-bike-svg-fallback"
-    style="display:${card.image ? 'none' : 'block'};"
+    style="display:none;"
   >
     ${
       memoryBikeArt(

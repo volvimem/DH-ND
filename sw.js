@@ -1,7 +1,7 @@
 'use strict';
 
 // Static app shell only. Auth, Firebase data, functions, and private media stay on the network.
-const VERSION = 'dhnd-mobile-v192';
+const VERSION = 'dhnd-restore-v193';
 const APP_SCOPE = new URL(self.registration.scope);
 const SCOPE = APP_SCOPE.href;
 const CACHE_SCOPE = 'dhnd-public:' + SCOPE + ':';
@@ -9,22 +9,21 @@ const SHELL_CACHE = CACHE_SCOPE + 'shell:' + VERSION;
 const RUNTIME_CACHE = CACHE_SCOPE + 'runtime:' + VERSION;
 const localURL = path => new URL(path, SCOPE).href;
 
-const PAGE_ASSETS = {
-  'index.html': [
-    'script.js?v=192', 'style.css?v=167', 'mobile-navigation.js?v=2', 'login-recovery-ui.js?v=3',
-    'maintenance.js?v=7', 'offline-journal.js?v=1', 'direct-timing.js?v=6', 'roster-policy.js?v=2'
-  ],
-  'dhclub.html': ['dhclub.js?v=58', 'dhclub.css?v=6', 'maintenance.js?v=5', 'mobile-navigation.js?v=2']
-};
-
-const ESSENTIAL_LOCAL = [...new Set([
-  ...Object.keys(PAGE_ASSETS), ...Object.values(PAGE_ASSETS).flat(),
-  'ranking-policy.js?v=5', 'season-policy.js?v=1',
-  'maintenance-admin.js?v=1', 'direct-timing.css?v=5',
-  'logo-login-320.webp', 'logo-login-480.webp', 'logo-login-320.png',
-  'manifest.json?v=17', 'logo.png?v=17',
-  'icons/dh-nordeste-192.png?v=17', 'icons/dh-nordeste-512.png?v=17'
-])].map(path => './' + path);
+const ESSENTIAL_LOCAL = [
+  './index.html', './script.js?v=193',
+  './offline-journal.js?v=1',
+  './ranking-policy.js?v=5', './season-policy.js?v=1',
+  './maintenance.js?v=7', './maintenance-admin.js?v=1', './roster-policy.js?v=3',
+  './direct-timing.js?v=6', './direct-timing.css?v=5',
+  './style.css?v=168',
+  './logo-login.png?v=1',
+  './dhclub.html', './dhclub.js?v=59', './dhclub.css?v=7',
+  // DH-Club is a separate page and still references the v5 query.
+  './maintenance.js?v=5',
+  './manifest.json?v=17', './logo.png?v=17',
+  './mobile-navigation.js?v=3', './login-recovery-ui.js?v=4',
+  './icons/dh-nordeste-192.png?v=17', './icons/dh-nordeste-512.png?v=17'
+];
 
 const ESSENTIAL_CDN = [
   'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css',
@@ -39,17 +38,12 @@ const ESSENTIAL_CDN = [
 
 const OPTIONAL_LOCAL = [
   './logo_cbc.png',
-  './sounds/wrapped/wrapped-theme.mp3?v=3'
-];
-
-// Cache public images when requested. The game does not delay a new installation.
-const ON_DEMAND_LOCAL = [
-  './logo-login.png?v=1',
   ...[
     'trek-session', 'santa-cruz-v10', 'commencal-supreme-dh-v5',
     'specialized-demo-race', 'canyon-sender-cfr', 'yt-tues', 'giant-glory-advanced',
     'scott-gambler', 'pivot-phoenix', 'gt-fury'
-  ].flatMap(name => ['./bikes/' + name + '.webp', './bikes/' + name + '.png'])
+  ].map(name => './bikes/' + name + '.png'),
+  './sounds/wrapped/wrapped-theme.mp3?v=3'
 ];
 
 const OPTIONAL_CDN = [
@@ -61,9 +55,9 @@ const OPTIONAL_CDN = [
   'https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js'
 ];
 
-const NAVIGATION_PAGES = new Set(['', ...Object.keys(PAGE_ASSETS)]);
+const NAVIGATION_PAGES = new Set(['', 'index.html', 'dhclub.html']);
 const NAVIGATION_QUERY = new Set(['release', 'check', 'verificacao', 'v']);
-const PUBLIC_PATHS = new Set([...ESSENTIAL_LOCAL, ...OPTIONAL_LOCAL, ...ON_DEMAND_LOCAL]
+const PUBLIC_PATHS = new Set([...ESSENTIAL_LOCAL, ...OPTIONAL_LOCAL]
   .map(path => new URL(path, SCOPE).pathname)
   .filter(path => !NAVIGATION_PAGES.has(path.slice(APP_SCOPE.pathname.length))));
 const PUBLIC_CDN = new Set([...ESSENTIAL_CDN, ...OPTIONAL_CDN]);
@@ -116,11 +110,15 @@ async function fetchPublic(url, milliseconds) {
 async function fetchAndSave(cache, url) {
   const response = await fetchPublic(url, 20000);
   if (!isPublicResponse(response)) throw new Error('Recurso obrigatório indisponível: ' + url);
-  const resource = new URL(url);
-  const dependencies = resource.origin === APP_SCOPE.origin && PAGE_ASSETS[resource.pathname.slice(APP_SCOPE.pathname.length)];
-  if (dependencies) {
+  const pageAssets = {
+    'index.html': ['script.js?v=193', 'style.css?v=168', 'mobile-navigation.js?v=3', 'roster-policy.js?v=3',
+      'login-recovery-ui.js?v=4', 'maintenance.js?v=7', 'offline-journal.js?v=1', 'direct-timing.js?v=6'],
+    'dhclub.html': ['dhclub.js?v=59', 'dhclub.css?v=7', 'maintenance.js?v=5', 'mobile-navigation.js?v=3']
+  };
+  for (const [page, refs] of Object.entries(pageAssets)) {
+    if (url !== localURL('./' + page)) continue;
     const html = await response.clone().text();
-    if (!dependencies.every(ref => html.includes('"' + ref + '"'))) {
+    if (!refs.every(ref => html.includes('"' + ref + '"'))) {
       throw new Error('O HTML ainda não está na mesma versão do pacote offline.');
     }
   }
@@ -162,9 +160,11 @@ async function matchCurrent(request) {
   // The request has already passed the strict public allowlist. Use its exact
   // URL with the anonymous cache key, regardless of the asset fetch mode/Origin.
   const key = request.url;
-  const installed = await caches.match(key, {cacheName:SHELL_CACHE}).catch(() => null);
+  const shell = await caches.open(SHELL_CACHE).catch(() => null);
+  const installed = await shell?.match(key).catch(() => null);
   if (installed) return installed;
-  return await caches.match(key, {cacheName:RUNTIME_CACHE}).catch(() => null);
+  const runtime = await caches.open(RUNTIME_CACHE).catch(() => null);
+  return await runtime?.match(key).catch(() => null);
 }
 
 async function cacheFirst(request) {
@@ -196,7 +196,8 @@ async function navigationFirst(request) {
   }
   const relative = new URL(request.url).pathname.slice(APP_SCOPE.pathname.length);
   const page = relative || 'index.html';
-  return await caches.match(localURL('./' + page), {cacheName:SHELL_CACHE}).catch(() => null) || Response.error();
+  const shell = await caches.open(SHELL_CACHE).catch(() => null);
+  return await shell?.match(localURL('./' + page)).catch(() => null) || Response.error();
 }
 
 self.addEventListener('fetch', event => {
@@ -213,10 +214,11 @@ self.addEventListener('fetch', event => {
 self.addEventListener('message', event => {
   if (event.data?.type !== 'DHPE_OFFLINE_STATUS') return;
   event.waitUntil((async () => {
+    const cache = await caches.open(SHELL_CACHE);
     const required = [...ESSENTIAL_LOCAL.map(localURL), ...ESSENTIAL_CDN];
     const missing = [];
     for (const url of required) {
-      if (!(await caches.match(url, {cacheName:SHELL_CACHE}))) missing.push(url);
+      if (!(await cache.match(url))) missing.push(url);
     }
     event.ports[0]?.postMessage({
       version: VERSION, ready: missing.length === 0,

@@ -26,7 +26,7 @@ html, body {
 
 .app-container { 
     width: 100%; max-width: 600px; margin: 0 auto; 
-    position: relative; height: 100%; max-height: var(--app-keyboard-height, 100%);
+    position: relative; height: 100%; 
     background: var(--bg-card); 
     overflow-y: auto; 
     -webkit-overflow-scrolling: touch;
@@ -38,13 +38,18 @@ html, body {
 /* Alguns apps Android ocupam a área das barras sem informar os recuos ao site. */
 @media screen and (orientation: portrait) {
     html[data-android-system-bars] .app-container {
-        --sat: max(32px, env(safe-area-inset-top, 0px));
-        --sab: max(48px, env(safe-area-inset-bottom, 0px));
+        --sat: max(var(--app-top-margin, 32px), env(safe-area-inset-top, 0px));
+        --sab: max(var(--app-bottom-margin, 48px), env(safe-area-inset-bottom, 0px));
+        max-height: var(--app-visible-height, 100%);
+    }
+    html[data-extra-system-bars] {
+        --app-top-margin: 48px;
+        --app-bottom-margin: 80px;
     }
 }
 
 @media screen {
-    html[data-mobile-keyboard] #main-nav-bar { display: none !important; }
+    html[data-mobile-editing] #main-nav-bar { display: none !important; }
 }
 
 /* Inputs & Forms */
@@ -90,29 +95,10 @@ input:focus { border-color: var(--pe-blue); }
 /* Login Screen */
 #screen-login { height: 100%; overflow-y: auto; position: absolute; top:0; left:0; width:100%; background: black; padding-bottom: 0; z-index: 2000; }
 .login-overlay-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(to bottom, #111 0%, #0038a8 100%); z-index: 2; pointer-events: none; }
-.login-content-layer {
-    position: relative; z-index: 100; min-height: 100%; width: 100%; display: flex; flex-direction: column;
-    justify-content: safe center; align-items: center; padding: 40px; text-align: center;
-    padding-block: max(40px, var(--sat)) max(40px, var(--sab));
-    padding-inline: max(40px, env(safe-area-inset-left)) max(40px, env(safe-area-inset-right));
-}
-.login-logo { width: 160px; max-width: 100%; margin-bottom: 20px; flex-shrink: 0; }
-.login-logo-img { display: block; width: 100%; height: auto; filter: drop-shadow(0 4px 6px rgba(0,0,0,0.3)); }
+.login-content-layer { position: relative; z-index: 100; min-height: 100%; width: 100%; display: flex; flex-direction: column; justify-content: center; justify-content: safe center; align-items: center; padding: 40px; text-align: center; }
+.login-logo-img { width: 160px; max-width: 100%; height: auto; margin-bottom: 20px; filter: drop-shadow(0 4px 6px rgba(0,0,0,0.3)); }
 .login-content-layer h1 { margin: 0 auto 5px auto; color: white; font-size: 24px; text-shadow: 0 3px 10px rgba(0,0,0,0.5); font-weight: 900; letter-spacing: -1px; line-height: 1.1; }
 .login-season-text { color: #ffe500 !important; font-weight: 900 !important; font-size: 14px; display: block; margin-bottom: 15px;}
-.login-form { width: 100%; flex-shrink: 0; }
-.login-form label { color: white; text-shadow: 0 1px 2px rgba(0,0,0,0.5); }
-#login-pass { padding-right: 50px; }
-.login-reveal { right: 2px; width: 44px; height: 44px; border: 0; background: transparent; }
-.login-remember, .login-links { display: flex; align-items: center; gap: 8px; }
-.login-remember { margin-bottom: 10px; }
-.login-remember input { width: auto; transform: scale(1.2); }
-.login-remember label { margin: 0; font-size: 12px; cursor: pointer; }
-.login-links { justify-content: space-between; flex-wrap: wrap; margin-bottom: 15px; }
-.login-links .header-support-btn { min-height: 36px; color: #082b17; }
-#btn-login-recovery-help { color: white; font-size: 12px; background: transparent; border: 0; cursor: pointer; text-decoration: underline; min-height: 36px; }
-.login-form :focus-visible { outline: 2px solid var(--pe-yellow); outline-offset: 2px; }
-#login-recovery-help { margin: 0 0 12px; color: white; font-size: 12px; line-height: 1.45; text-align: left; }
 
 /* Header & Bottom Bar */
 .app-header { background: white; padding: 10px 15px; display: none; justify-content: space-between; align-items: center; border-bottom: 1px solid #eee; position: relative; z-index: 500; height: 65px; flex-shrink: 0; }
@@ -276,8 +262,6 @@ input:focus { border-color: var(--pe-blue); }
 .toast.show { opacity: 1; top: calc(60px + var(--sat)); }
 .modal-overlay { position: fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index: 200000; display:none; flex-direction:column; align-items:center; justify-content:center; padding: 20px; }
 .modal-box { background: white; width: 100%; max-width: 380px; padding: 20px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.5); border-top: 5px solid var(--pe-yellow); border-radius: 8px; max-height: 90vh; overflow-y: auto; animation: fade 0.3s; }
-html[data-mobile-keyboard] #modal-adm-registration { height: var(--app-keyboard-height, 100%); }
-html[data-mobile-keyboard] #modal-adm-registration .modal-box { max-height: 100%; }
 @keyframes fade { from {opacity:0; transform:translateY(20px);} to {opacity:1; transform:translateY(0);} }
 
 /* Live Screen */
