@@ -1,7 +1,7 @@
 'use strict';
 
 // Static app shell only. Auth, Firebase data, functions, and private media stay on the network.
-const VERSION = 'dhnd-v0.1.27-eye';
+const VERSION = 'dhnd-v0.1.27-eventos';
 const APP_SCOPE = new URL(self.registration.scope);
 const SCOPE = APP_SCOPE.href;
 const CACHE_SCOPE = 'dhnd-public:' + SCOPE + ':';
@@ -10,14 +10,14 @@ const RUNTIME_CACHE = CACHE_SCOPE + 'runtime:' + VERSION;
 const localURL = path => new URL(path, SCOPE).href;
 
 const ESSENTIAL_LOCAL = [
-  './index.html', './script.js?v=196',
+  './index.html', './script.js?v=198',
   './offline-journal.js?v=1',
-  './ranking-policy.js?v=5', './season-policy.js?v=1',
+  './ranking-policy.js?v=6', './season-policy.js?v=1',
   './maintenance.js?v=8', './maintenance-admin.js?v=1', './roster-policy.js?v=3',
   './direct-timing.js?v=6', './direct-timing.css?v=5',
   './style.css?v=170',
   './logo-login.png?v=1',
-  './dhclub.html', './dhclub.js?v=59', './dhclub.css?v=7',
+  './dhclub.html', './dhclub.js?v=60', './dhclub.css?v=7',
   // DH-Club is a separate page and still references the v5 query.
   './maintenance.js?v=5',
   './manifest.json?v=17', './logo.png?v=17',
@@ -111,9 +111,9 @@ async function fetchAndSave(cache, url) {
   const response = await fetchPublic(url, 20000);
   if (!isPublicResponse(response)) throw new Error('Recurso obrigatório indisponível: ' + url);
   const pageAssets = {
-    'index.html': ['script.js?v=196', 'style.css?v=170', 'mobile-navigation.js?v=3', 'roster-policy.js?v=3',
+    'index.html': ['ranking-policy.js?v=6', 'script.js?v=198', 'style.css?v=170', 'mobile-navigation.js?v=3', 'roster-policy.js?v=3',
       'login-recovery-ui.js?v=4', 'maintenance.js?v=8', 'offline-journal.js?v=1', 'direct-timing.js?v=6'],
-    'dhclub.html': ['dhclub.js?v=59', 'dhclub.css?v=7', 'maintenance.js?v=5', 'mobile-navigation.js?v=3']
+    'dhclub.html': ['ranking-policy.js?v=6', 'dhclub.js?v=60', 'dhclub.css?v=7', 'maintenance.js?v=5', 'mobile-navigation.js?v=3']
   };
   for (const [page, refs] of Object.entries(pageAssets)) {
     if (url !== localURL('./' + page)) continue;

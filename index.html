@@ -522,15 +522,15 @@
                         <div id="adm-evt-nonofficial-group" style="display:none; margin-top:10px; background:#fefce8; padding:8px; border-radius:6px; border:1px solid #fde047;">
                             <b style="font-size:10px; color:#b45309; display:block; margin-bottom:5px;">CATEGORIAS E VALORES (Deixe em branco se não houver)</b>
                             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:5px;">
-                                <input id="adm-evt-v-elite" placeholder="ELITE (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
-                                <input id="adm-evt-v-feminino" placeholder="FEMININO (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
-                                <input id="adm-evt-v-sub30" placeholder="SUB-30 (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
-                                <input id="adm-evt-v-junior" placeholder="JUNIOR (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
-                                <input id="adm-evt-v-iniciante" placeholder="INICIANTE (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
-                                <input id="adm-evt-v-mastera" placeholder="MASTER A (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
-                                <input id="adm-evt-v-masterb" placeholder="MASTER B (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
-                                <input id="adm-evt-v-masterc" placeholder="MASTER C (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
+                                <input id="adm-evt-v-iniciante" placeholder="ESTREANTE (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
                                 <input id="adm-evt-v-rigida-non" placeholder="RÍGIDA (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
+                                <input id="adm-evt-v-feminino" placeholder="FEMININO (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
+                                <input id="adm-evt-v-masterc" placeholder="MASTER C (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
+                                <input id="adm-evt-v-masterb" placeholder="MASTER B (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
+                                <input id="adm-evt-v-mastera" placeholder="MASTER A (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
+                                <input id="adm-evt-v-junior" placeholder="JUNIOR (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
+                                <input id="adm-evt-v-sub30" placeholder="SUB-30 (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
+                                <input id="adm-evt-v-elite" placeholder="ELITE (R$)" type="tel" class="input-field" style="padding:6px; font-size:10px;">
                                 <input id="adm-evt-v-enduro-non" placeholder="ENDURO (R$)" aria-label="Valor da inscrição em Enduro" type="tel" class="input-field" style="padding:6px; font-size:10px;">
                                 
                                 <div style="grid-column: span 2; display: flex; gap: 5px; margin-top: 5px; border-top: 1px dashed #fde047; padding-top: 5px;">
@@ -1281,7 +1281,7 @@
     let activeDbKey = ""; let activeEvtId = "";
     let slots = [ { id: 0, rider: null, isRunning: false, startTimeMs: null, clockStartStr: null, animFrame: null }, { id: 1, rider: null, isRunning: false, startTimeMs: null, clockStartStr: null, animFrame: null } ];
     
-    window.normalizeCatName = function(catName) { if(!catName) return "GERAL"; let c = catName.toUpperCase().trim(); if(c === "OPEN") return "OPEN (EXTRA)"; if(c === "ESTREANTE") return "ESTREANTE (EXTRA)"; if(c === "RÍGIDA" || c === "RIGIDA") return "RÍGIDA (EXTRA)"; if (/^ENDURO(?:\s*\((?:EXTRA|OFICIAL)\))?$/.test(c)) return "ENDURO"; if(c === "E-BIKE") return "E-BIKE (EXTRA)"; if(c === "PCD") return "PCD (EXTRA)"; return c; };
+    window.normalizeCatName = function(catName) { if(!catName) return "GERAL"; let c = window.opener?.DHNDCategories?.categoryLabel(catName) || catName.toUpperCase().trim().replace(/^INICIANTE(?= |$)/, 'ESTREANTE'); if(c === "OPEN") return "OPEN (EXTRA)"; if(c === "ESTREANTE") return "ESTREANTE (EXTRA)"; if(c === "RÍGIDA" || c === "RIGIDA") return "RÍGIDA (EXTRA)"; if (/^ENDURO(?:\s*\((?:EXTRA|OFICIAL)\))?$/.test(c)) return "ENDURO"; if(c === "E-BIKE") return "E-BIKE (EXTRA)"; if(c === "PCD") return "PCD (EXTRA)"; return c; };
     function timeToMs(timeStr) { if(!timeStr || timeStr === "--:--.---") return null; if(timeStr === "DNF") return Infinity; let parts = timeStr.split(':'); if(parts.length < 2) return null; let m = parseInt(parts[0], 10); let secParts = parts[1].split('.'); let s = parseInt(secParts[0], 10); let msString = secParts.length > 1 ? secParts[1] : "000"; let ms = Math.round(parseFloat("0." + msString) * 1000); return (m * 60000) + (s * 1000) + ms; }
     function msToTime(ms) { if (ms === null || isNaN(ms)) return null; if (ms === Infinity) return "DNF"; let m = Math.floor(ms / 60000).toString().padStart(2, '0'); let s = Math.floor((ms % 60000) / 1000).toString().padStart(2, '0'); let mls = Math.floor(ms % 1000).toString().padStart(3, '0'); return `${m}:${s}.${mls}`; }
 
@@ -1790,12 +1790,12 @@ refreshListsOnly();
 <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-messaging-compat.js"></script>
 
 <script src="season-policy.js?v=1"></script>
-<script src="ranking-policy.js?v=5"></script>
+<script src="ranking-policy.js?v=6"></script>
 <script src="maintenance.js?v=8"></script>
 <script src="maintenance-admin.js?v=1"></script>
 <script src="roster-policy.js?v=3"></script>
 <script src="offline-journal.js?v=1"></script>
-<script src="script.js?v=196"></script>
+<script src="script.js?v=198"></script>
 <script src="login-recovery-ui.js?v=4"></script>
 <script src="direct-timing.js?v=6"></script>
 

@@ -148,10 +148,10 @@ function runSuite(options={}) {
     assert.deepEqual(rowValues(book.Sheets.CONFIG),configRows(eventId,'OFICIAL'));
     validateAppsScript(appsScript,book,eventId,'OFICIAL');
   });
-  test('start workbook orders RÍGIDA, ENDURO, OPEN and E-BIKE consecutively',()=>{
-    const {book}=generate(source,'qualify',undefined,undefined,['OPEN','E-BIKE','ENDURO','RÍGIDA','FEMININO ELITE']).files[0];
+  test('start workbook orders nine standard categories before all additional categories',()=>{
+    const {book}=generate(source,'qualify',undefined,undefined,['OPEN','E-BIKE','ENDURO','RÍGIDA','FEMININO ELITE','JUNIOR','MASTER B','FEMININO','MASTER C','SUB-30','ESTREANTE']).files[0];
     const categories=rowValues(book.Sheets[book.SheetNames[0]]).slice(1).filter(row=>row[2]).map(row=>row[2]);
-    assert.deepEqual(categories.slice(0,5),['RÍGIDA','ENDURO','OPEN','E-BIKE','FEMININO ELITE']);
+    assert.deepEqual(categories,['ESTREANTE','RÍGIDA','FEMININO','MASTER C','MASTER B','MASTER A','JUNIOR','SUB-30','ELITE','ELITE','ENDURO','OPEN','E-BIKE','FEMININO ELITE']);
   });
   test('the official start list puts DNF first, then the fastest qualifying time, then missing times',()=>{
     const times=[

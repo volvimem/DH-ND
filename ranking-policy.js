@@ -2,23 +2,25 @@
 (function (root) {
   'use strict';
   const startOrder = [
-    'ESTREANTE', 'ESTREANTE (EXTRA)', 'RIGIDA', 'RÍGIDA', 'RÍGIDA (EXTRA)', 'ENDURO',
-    'OPEN', 'OPEN (EXTRA)', 'E-BIKE', 'E-BIKE (EXTRA)', 'ELITE FEMININA', 'FEMININO ELITE', 'FEMININO',
-    'INFANTO-JUVENIL', 'JUVENIL', 'PCD', 'PCD (EXTRA)', 'MASTER D',
-    'MASTER C2', 'MASTER C1', 'MASTER C', 'MASTER B2', 'MASTER B1', 'MASTER B',
-    'MASTER A2', 'MASTER A1', 'MASTER A', 'JUNIOR', 'SUB-30', 'ELITE'
+    'ESTREANTE', 'RÍGIDA', 'FEMININO', 'MASTER C', 'MASTER B', 'MASTER A', 'JUNIOR', 'SUB-30', 'ELITE',
+    'ENDURO', 'OPEN', 'E-BIKE', 'ELITE FEMININA', 'FEMININO ELITE', 'INFANTO-JUVENIL', 'JUVENIL',
+    'PCD', 'MASTER D', 'MASTER C2', 'MASTER C1', 'MASTER B2', 'MASTER B1', 'MASTER A2', 'MASTER A1'
   ];
-  const categoryLabel = value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+  // Aceita o vocabulário de etapas antigas sem regravar inscrições ou tempos.
+  function categoryLabel(value) {
+    return String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ')
+      .replace(/^INICIANTE(?= ?\((?:EXTRA|OFICIAL)\)$|$)/, 'ESTREANTE')
+      .replace(/^RIGIDA(?= ?\((?:EXTRA|OFICIAL)\)$|$)/, 'RÍGIDA')
+      .replace(/^JÚNIOR(?= ?\((?:EXTRA|OFICIAL)\)$|$)/, 'JUNIOR')
+      .replace(/^SUB[ -]?30(?= ?\((?:EXTRA|OFICIAL)\)$|$)/, 'SUB-30');
+  }
   const baseCategory = value => categoryLabel(value).replace(/\s*\((?:EXTRA|OFICIAL)\)$/, '');
   function categoryOrder(value) {
-    const name = categoryLabel(value);
-    const exact = startOrder.indexOf(name);
-    if (exact !== -1) return exact;
-    const base = startOrder.indexOf(baseCategory(name));
-    return base === -1 ? startOrder.length : base;
+    const index = startOrder.indexOf(baseCategory(value));
+    return index === -1 ? startOrder.length : index;
   }
   function compareStartOrder(left, right) {
-    return categoryOrder(left) - categoryOrder(right) || String(left).localeCompare(String(right), 'pt-BR');
+    return categoryOrder(left) - categoryOrder(right) || baseCategory(left).localeCompare(baseCategory(right), 'pt-BR');
   }
   function withEnduro(categories) {
     const entries = Object.values(categories || {}).filter(category => category && typeof category.name === 'string');
@@ -64,7 +66,7 @@
     }
     return (cpf, cat) => results.get(keyOf(cpf, cat))?.value ?? '';
   }
-  root.DHNDCategories = Object.freeze({compareStartOrder, withEnduro, compareQualifyStart, qualifyResults});
+  root.DHNDCategories = Object.freeze({categoryLabel, baseCategory, compareStartOrder, withEnduro, compareQualifyStart, qualifyResults});
 
   const eventSealLabels = Object.freeze({PE:'FPC/PE', CBC:'CBC NACIONAL', NE:'NORDESTE', PB:'PARAÍBA'});
 

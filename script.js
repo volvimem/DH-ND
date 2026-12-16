@@ -473,7 +473,7 @@ window.getPilotCityUF = function(cpf, fallbackCity) { const u = db.users.find(us
 u.city : (fallbackCity || ""); const uf = (u && u.uf) ? u.uf : "PE"; return `${city}-${uf}`.toUpperCase(); };
 window.getCatClass = function(catName) { if(catName && catName.includes("EXTRA")) return "badge-cat badge-cat-extra"; return "badge-cat"; };
 window.normalizeCatName = function(catName) { if(!catName) return "GERAL";
-let c = catName.toUpperCase().trim(); if(c === "OPEN") return "OPEN (EXTRA)"; if(c === "ESTREANTE") return "ESTREANTE (EXTRA)";
+let c = window.DHNDCategories.categoryLabel(catName); if(c === "OPEN") return "OPEN (EXTRA)"; if(c === "ESTREANTE") return "ESTREANTE (EXTRA)";
 if(c === "RÍGIDA" || c === "RIGIDA") return "RÍGIDA (EXTRA)"; if (/^ENDURO(?:\s*\((?:EXTRA|OFICIAL)\))?$/.test(c)) return "ENDURO"; if(c === "E-BIKE") return "E-BIKE (EXTRA)";
 if(c === "PCD") return "PCD (EXTRA)"; return c; };
 
@@ -3090,7 +3090,7 @@ window.uploadSelfie = function(input) {
 };
 
 function updateCardLive() { if(!loggedUser) return; const setText = (id, val) => { const el = document.getElementById(id);
-if(el) el.innerText = val; }; setText('card-name', loggedUser.nome); setText('card-cat', loggedUser.cat); setText('card-city', `${loggedUser.city} - ${loggedUser.uf || 'PE'}`); setText('card-cpf', loggedUser.cpf);
+if(el) el.innerText = val; }; setText('card-name', loggedUser.nome); setText('card-cat', window.DHNDCategories.categoryLabel(loggedUser.cat)); setText('card-city', `${loggedUser.city} - ${loggedUser.uf || 'PE'}`); setText('card-cpf', loggedUser.cpf);
 setText('card-team', loggedUser.team || "INDEPENDENTE"); setText('card-cbc', loggedUser.cbc || "NÃO INFORMADA"); const img = document.getElementById('card-img-display'); if(img) { img.crossOrigin = "anonymous";
 let picUrl = loggedUser.selfie || "https://via.placeholder.com/80"; img.src = picUrl; } const yearEl = document.getElementById('card-year-display'); if(yearEl) yearEl.innerText = SYSTEM_YEAR;
 const isGlobalReleased =
@@ -3116,6 +3116,18 @@ function hasAuthenticatedRegistrationSession() {
         (!loggedUser.uid || loggedUser.uid === current.uid);
 }
 
+const nonOfficialFeeFields = [
+    ['ESTREANTE', 'adm-evt-v-iniciante'],
+    ['RÍGIDA', 'adm-evt-v-rigida-non'],
+    ['FEMININO', 'adm-evt-v-feminino'],
+    ['MASTER C', 'adm-evt-v-masterc'],
+    ['MASTER B', 'adm-evt-v-masterb'],
+    ['MASTER A', 'adm-evt-v-mastera'],
+    ['JUNIOR', 'adm-evt-v-junior'],
+    ['SUB-30', 'adm-evt-v-sub30'],
+    ['ELITE', 'adm-evt-v-elite'],
+    ['ENDURO', 'adm-evt-v-enduro-non'],
+];
 function nonOfficialRegistrationCategories(evt) {
     if (!evt || evt.type !== 'NON_OFFICIAL') return [];
     const categories = new Map();
@@ -3125,20 +3137,20 @@ function nonOfficialRegistrationCategories(evt) {
         const name = registrationCategoryName(category.name);
         categories.set(name, {name, price: generalPrice});
     }
-    for (const [rawName, rawPrice] of Object.entries(evt.extraVals || {})) {
+    for (const rawName of Object.keys(evt.extraVals || {})) {
         if (!String(rawName).trim()) continue;
         const name = registrationCategoryName(rawName);
-        const price = rawPrice != null && String(rawPrice).trim() !== '' ? String(rawPrice) : generalPrice;
+        const price = configuredExtraPrice(evt, name) || generalPrice;
         categories.set(name, {name, price});
     }
     return [...categories.values()].sort((left, right) => window.DHNDCategories.compareStartOrder(left.name, right.name));
 }
 
 function configuredExtraPrice(evt, name) {
-    const category = window.normalizeCatName(name);
+    const category = registrationCategoryName(name);
     const fees = evt.extraVals || {};
     const value = fees[category] ?? Object.entries(fees)
-        .find(([saved]) => window.normalizeCatName(saved) === category)?.[1];
+        .find(([saved]) => registrationCategoryName(saved) === category)?.[1];
     return String(value ?? '').trim();
 }
 
@@ -3220,7 +3232,7 @@ window.iniciarInscricao = function(evtId, mode = 'MAIN') {
                 // Padroniza a cor forçando a classe 'badge-cat' (Azul padrão)
                 const cClass = "badge-cat"; 
                 // Remove o texto "(EXTRA)" ou "(OFICIAL)" da visualização
-                let display = s.extraCat ? s.extraCat : loggedUser.cat;
+                let display = window.DHNDCategories.categoryLabel(s.extraCat || loggedUser.cat);
                 display = display.replace(" (EXTRA)", "").replace(" (OFICIAL)", ""); 
                 
                 const statusHtml = s.status === 'PENDENTE' ? `<button class="btn-mini-adm btn-jump" style="background:orange; color:white; font-weight:bold; box-shadow:0 2px 4px rgba(0,0,0,0.2); margin-left:10px; cursor:pointer;" onclick="fecharModal('modal-extra-sub'); iniciarInscricao(${evtId}, '${s.extraCat ? s.extraCat : 'MAIN'}')"><i class="fas fa-qrcode"></i> PAGAR INSCRIÇÃO</button>` : `<i class="fas fa-check-circle" style="color:green; margin-left:10px;"></i>`; 
@@ -3351,7 +3363,7 @@ async function commitRosterRegistration(sendReceipt) {
             if (!existing) {
                 profile.inscricoes = [...entries, candidate];
                 if (!await saveDB('users')) return false;
-                const categoryLabel = candidate.extraCat || profile.cat;
+                const categoryLabel = window.DHNDCategories.categoryLabel(candidate.extraCat || profile.cat);
                 window.enviarNotificacao('Nova Inscrição Pendente: ' + profile.nome + ' - Etapa: ' + payment.name + ' (' + categoryLabel + ')', 'EVENT_TEAM', null, payment.id);
                 window.dispararPushParaEquipe(payment.id, sendReceipt ? 'Comprovante Enviado! 🧾' : 'Nova Inscrição! 🚴‍♂️',
                     profile.nome + (sendReceipt ? ' enviou comprovante para ' : ' se inscreveu em ') + payment.name + ' (' + categoryLabel + ').');
@@ -3414,7 +3426,7 @@ if(counter) counter.innerText = `${index + 1} / ${currentGalleryList.length}`; o
 window.navGallery = function(direction) { let newIndex = currentGalleryIndex + direction;
 if(newIndex < 0) newIndex = currentGalleryList.length - 1; if(newIndex >= currentGalleryList.length) newIndex = 0; openGalleryViewer(newIndex); };
 window.abrirTicket = function(evtId) { const e = db.events.find(x => String(x.id) === String(evtId)); if(!e || !loggedUser) return; document.getElementById('share-event-name').innerText = e.t;
-document.getElementById('share-event-details').innerText = `${e.d} | ${e.city}`; document.getElementById('share-piloto-name').innerText = loggedUser.nome; document.getElementById('share-piloto-details').innerText = `${loggedUser.cat} • ${loggedUser.city}`; document.getElementById('ticket-year-display').innerText = getEventYear(e); openModal('modal-share'); };
+document.getElementById('share-event-details').innerText = `${e.d} | ${e.city}`; document.getElementById('share-piloto-name').innerText = loggedUser.nome; document.getElementById('share-piloto-details').innerText = `${window.DHNDCategories.categoryLabel(loggedUser.cat)} • ${loggedUser.city}`; document.getElementById('ticket-year-display').innerText = getEventYear(e); openModal('modal-share'); };
 window.verOrdemLargada = function() {
     if (!loggedUser) return toast("Faça login", "error");
 
@@ -4645,7 +4657,7 @@ window.renderPilotHistoryModal = function(cpf, name) {
         for (const entry of entries) {
             const event = events.get(String(entry.id));
             const eventName = escapeRegistrationOption(event.t || 'Evento ' + entry.id);
-            const category = entry.extraCat ? `(${escapeRegistrationOption(entry.extraCat)})` :
+            const category = entry.extraCat ? `(${escapeRegistrationOption(window.DHNDCategories.categoryLabel(entry.extraCat))})` :
                 '<span style="color:#0038a8; font-weight:bold; font-size:10px; background:#e0e7ff; padding:2px 4px; border-radius:4px;">(CATEGORIA OFICIAL)</span>';
             html += `<div style="font-size:11px; margin-top:5px; border-bottom:1px solid #dee;">${eventName} ${category} <span style="float:right">${escapeRegistrationOption(entry.status || "")}</span></div>`;
         }
@@ -4664,7 +4676,7 @@ window.renderPilotHistoryModal = function(cpf, name) {
                 typeBadge = '<span style="background:#fff3e0; color:#d65a00; padding:2px 6px; border-radius:4px; font-weight:bold; font-size:9px;">2ª DESCIDA</span>';
             }
             const clockHtml = time.startClock ? `<div style="font-size:9px; color:#059669; font-weight:bold; margin-top:2px;"><i class="fas fa-flag-checkered"></i> Largada: ${escapeRegistrationOption(time.startClock)}</div>` : '';
-            html += `<div style="font-size:11px; margin-top:5px; border-bottom:1px solid #dee; display:flex; justify-content:space-between; align-items:center;"><div><span>${eventName}</span><br><div style="font-size:9px; color:#666; margin-top:2px;"><i class="fas fa-map-marker-alt"></i> ${city}</div><div style="display:flex; gap:5px; align-items:center; margin-top:2px;">${typeBadge}<span style="font-size:10px; color:#333; font-weight:bold;">${escapeRegistrationOption(time.cat || "")}</span></div>${clockHtml}</div><b style="font-family:monospace">${escapeRegistrationOption(time.val || "")}</b></div>`;
+            html += `<div style="font-size:11px; margin-top:5px; border-bottom:1px solid #dee; display:flex; justify-content:space-between; align-items:center;"><div><span>${eventName}</span><br><div style="font-size:9px; color:#666; margin-top:2px;"><i class="fas fa-map-marker-alt"></i> ${city}</div><div style="display:flex; gap:5px; align-items:center; margin-top:2px;">${typeBadge}<span style="font-size:10px; color:#333; font-weight:bold;">${escapeRegistrationOption(window.DHNDCategories.categoryLabel(time.cat))}</span></div>${clockHtml}</div><b style="font-family:monospace">${escapeRegistrationOption(time.val || "")}</b></div>`;
         }
         html += '</div>';
     }
@@ -4728,30 +4740,32 @@ window.populatePublicFilters = function(tab) {
         let catHtml = '<option value="ALL">GERAL / MELHOR TEMPO DA PISTA</option>';
         catHtml += '<option value="ALL_SEP">TODAS (SEPARADAS POR CAT)</option>';
         
-        let catsToShow = [];
-        if (currentEvtId !== 'ALL' && currentEvtId !== 'YEAR_BEST') {
-            const evtObj = db.events.find(e => String(e.id) === String(currentEvtId));
-            if (evtObj && evtObj.type === 'NON_OFFICIAL' && evtObj.extraVals) {
-                catsToShow = Object.keys(evtObj.extraVals).filter(k => evtObj.extraVals[k] && String(evtObj.extraVals[k]).trim() !== "");
-                if (db.config?.categories?.some(category => category.name === 'ENDURO' && category.active)
-                    && !catsToShow.some(name => window.normalizeCatName(name) === 'ENDURO')) catsToShow.push('ENDURO');
-            }
-        }
-        
-        if (catsToShow.length === 0 && db.config && db.config.categories) {
-            catsToShow = db.config.categories.filter(c => c.active).map(c => c.name);
-        }
-        
-        catsToShow.sort(comparePublicCategories);
-        
-        catsToShow.forEach(c => { catHtml += `<option value="${c}">${c}</option>`; });
+        const active = window.DHNDCategories.categoryLabel(currentCat);
         selCat.innerHTML = catHtml;
-        
-        if (currentCat && selCat.querySelector(`option[value="${currentCat}"]`)) selCat.value = currentCat;
-        else selCat.value = 'ALL';
+        for (const name of categoryFilterNames(currentEvtId)) selCat.add(new Option(name, name));
+        selCat.value = Array.from(selCat.options).some(option => option.value === active) ? active : 'ALL';
     }
     return athletes;
 };
+
+function categoryForDisplay(record, nonOfficial = false) {
+    const cat = nonOfficial ? registrationCategoryName(record.cat) : window.DHNDCategories.categoryLabel(record.cat);
+    return cat === record.cat ? record : {...record, cat};
+}
+
+function categoryFilterNames(eventId) {
+    const event = db.events.find(e => String(e.id) === String(eventId));
+    const active = (db.config?.categories || []).filter(c => c.active).map(c => c.name);
+    const local = event?.type === 'NON_OFFICIAL' && event.extraVals;
+    let names = active;
+    if (local) {
+        names = Object.keys(local).filter(key => String(local[key] ?? '').trim() !== '');
+        if (active.some(name => registrationCategoryName(name) === 'ENDURO')) names.push('ENDURO');
+        if (!names.length) names = active;
+    }
+    const label = local ? registrationCategoryName : window.DHNDCategories.categoryLabel;
+    return [...new Set(names.map(label))].sort(comparePublicCategories);
+}
 
 function comparePublicCategories(left, right) {
     return window.DHNDCategories.compareStartOrder(left, right);
@@ -4958,15 +4972,15 @@ let imgHtml = e.img ? `<img src="${e.img}" class="evt-img-standard">` : `<div cl
             
             if (e.type === 'NON_OFFICIAL' && e.extraVals) {
                 let validPrices = [];
-                let hasIniciante = null;
+                let hasEstreante = null;
                 let firstValidCat = null;
                 
-                Object.keys(e.extraVals).forEach(cat => {
-                    let v = e.extraVals[cat];
+                Object.keys(e.extraVals).sort(comparePublicCategories).forEach(cat => {
+                    let v = String(e.extraVals[cat] ?? '').trim();
                     if (v && v.trim() !== '') {
                         validPrices.push(v);
                         if (!firstValidCat) firstValidCat = cat;
-                        if (cat === 'INICIANTE' || cat === 'INICIANTE (EXTRA)') hasIniciante = v;
+                        if (registrationCategoryName(cat) === 'ESTREANTE') hasEstreante = v;
                     }
                 });
                 if (validPrices.length > 0) {
@@ -4974,8 +4988,8 @@ let imgHtml = e.img ? `<img src="${e.img}" class="evt-img-standard">` : `<div cl
                     if (allSame) {
                         priceHtml = `R$ ${validPrices[0]}`;
                     } else {
-                        if (hasIniciante) {
-                            priceHtml = `Ex: Iniciante R$ ${hasIniciante}`;
+                        if (hasEstreante) {
+                            priceHtml = `Ex: Estreante R$ ${hasEstreante}`;
                         } else {
                             let displayCat = firstValidCat.charAt(0).toUpperCase() + firstValidCat.slice(1).toLowerCase();
                             priceHtml = `Ex: ${displayCat} R$ ${validPrices[0]}`;
@@ -5004,6 +5018,8 @@ let imgHtml = e.img ? `<img src="${e.img}" class="evt-img-standard">` : `<div cl
              else if (fEvt && fEvt !== 'YEAR_BEST') allTimes = allTimes.filter(time => String(time.evtId) === fEvt);
              if (fCat && fCat !== 'ALL' && fCat !== 'ALL_SEP') allTimes = allTimes.filter(i => window.normalizeCatName(i.cat) === window.normalizeCatName(fCat));
              allTimes = restrictPublicAthletes(allTimes, fRegion, athletes);
+             const nonOfficialIds = new Set(getSeasonEvents().filter(e => e.type === 'NON_OFFICIAL').map(e => String(e.id)));
+             allTimes = allTimes.map(t => categoryForDisplay(t, nonOfficialIds.has(String(t.evtId))));
             
              // ==========================================================
 // MELHORES DO ANO
@@ -5965,7 +5981,7 @@ if (fEvt === 'YEAR_BEST') {
          const list = db.ranking || []; 
          const div = document.getElementById('list-'+t);
          if(div) {
-             let filteredList = list;
+             let filteredList = list.map(record => categoryForDisplay(record));
              if (fCat && fCat !== 'ALL' && fCat !== 'ALL_SEP') filteredList = filteredList.filter(i => window.normalizeCatName(i.cat) === window.normalizeCatName(fCat));
              filteredList = restrictPublicAthletes(filteredList, fRegion, athletes);
              
@@ -6214,10 +6230,10 @@ window.openAdmSection = function(sec) {
     if(sec === 'cats') renderAdmCategories();
     if(sec === 'users-edit') { 
         const catSel = document.getElementById('adm-user-filter-cat');
-        const activeCats = db.config.categories.filter(c => c.active).map(c => c.name).sort(comparePublicCategories); 
+        const activeCats = categoryFilterNames('ALL');
         let catHtml = '<option value="ALL">TODAS CATEGORIAS</option>';
         activeCats.forEach(c => { catHtml += `<option value="${c}">${c}</option>`; }); catSel.innerHTML = catHtml; 
-        const savedCat = localStorage.getItem('ui_adm-user-filter-cat');
+        const savedCat = window.DHNDCategories.categoryLabel(localStorage.getItem('ui_adm-user-filter-cat'));
         if(savedCat && catSel.querySelector(`option[value="${savedCat}"]`)) catSel.value = savedCat;
         document.getElementById('adm-edit-user-search').value = localStorage.getItem('ui_adm-edit-user-search') || ''; filterPilots('edit-user', true);
     } 
@@ -6328,7 +6344,7 @@ function filterPilots(ctx, force) {
         
         if(ctx === 'edit-user') { 
             const filterCat = document.getElementById('adm-user-filter-cat').value;
-            if(filterCat !== 'ALL') found = found.filter(u => u.cat === filterCat);
+            if(filterCat !== 'ALL') found = found.filter(u => window.DHNDCategories.categoryLabel(u.cat) === filterCat);
             document.getElementById('adm-stat-total').innerText =
                 (DB_KEY.includes('archive') ? 'Total do histórico: ' : 'Total Geral: ') + rosterState.records.size;
             document.getElementById('adm-stat-filter').innerText = "Lista Atual: " + found.length;
@@ -6351,7 +6367,7 @@ function filterPilots(ctx, force) {
                             <div style="font-weight:900; font-size:14px; color:var(--pe-blue); text-transform:uppercase;">${pName} <span class="badge-city" style="vertical-align:middle;">${pCityUF}</span></div>
                             <div style="margin-top:6px; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                                 ${statusTag}
-                                <span class="${cClass}" style="margin:0;">${u.cat}</span>
+                                <span class="${cClass}" style="margin:0;">${window.DHNDCategories.categoryLabel(u.cat)}</span>
                             </div>
                         </div>
                         <div style="text-align:right;">
@@ -6383,7 +6399,7 @@ function filterPilots(ctx, force) {
                             <div style="font-weight:900; font-size:14px; color:var(--pe-blue); text-transform:uppercase;">${pName} <span class="badge-city" style="vertical-align:middle;">${pCityUF}</span></div>
                             <div style="margin-top:6px; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                                 ${statusTag}
-                                <span class="${cClass}" style="margin:0;">${u.cat}</span>
+                                <span class="${cClass}" style="margin:0;">${window.DHNDCategories.categoryLabel(u.cat)}</span>
                             </div>
                         </div>
                         <div style="text-align:right;">
@@ -6464,7 +6480,7 @@ window.openEditUserModal = function(cpf){
         document.getElementById('super-edit-old-cpf').value = u.cpf;
         document.getElementById('super-edit-name').value = u.nome; document.getElementById('super-edit-cpf').value = u.cpf; document.getElementById('super-edit-city').value = u.city; document.getElementById('super-edit-uf').value = u.uf || "PE"; document.getElementById('super-edit-tel').value = u.tel;
         document.getElementById('super-edit-nasc').value = u.nasc || ""; if(document.getElementById('super-edit-cbc')) document.getElementById('super-edit-cbc').value = u.cbc || "";
-        const catSelect = document.getElementById('super-edit-cat'); const allCats = db.config.categories.filter(c => c.active).sort((a, b) => comparePublicCategories(a.name, b.name)); catSelect.innerHTML = allCats.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
+        const catSelect = document.getElementById('super-edit-cat'); const allCats = db.config.categories.filter(c => c.active).sort((a, b) => comparePublicCategories(a.name, b.name)); catSelect.innerHTML = allCats.map(c => `<option value="${c.name}">${window.DHNDCategories.categoryLabel(c.name)}</option>`).join('');
         document.getElementById('super-edit-temp-pass-display').textContent = '';
         catSelect.value = u.cat; openModal('modal-super-edit'); 
     } 
@@ -6668,8 +6684,8 @@ window.reCalcCat = function() {
     if(!gender) return;
     let allowedManual = [];
     if (gender === 'F') { allowedManual = ["FEMININO ELITE", "FEMININO MASTER"]; } else { allowedManual = ["ELITE", "OPEN", "RÍGIDA", "ESTREANTE", "E-BIKE", "PCD"]; }
-    const visibleCats = db.config.categories.filter(c => { const cleanName = c.name.trim().toUpperCase(); return c.active === true && allowedManual.includes(cleanName); }).sort((a, b) => comparePublicCategories(a.name, b.name));
-    const currentSel = overrideSel.value; overrideSel.innerHTML = '<option value="">(SEGUIR CÁLCULO DE IDADE)</option>' + visibleCats.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
+    const visibleCats = db.config.categories.filter(c => { const cleanName = window.DHNDCategories.categoryLabel(c.name); return c.active === true && allowedManual.includes(cleanName); }).sort((a, b) => comparePublicCategories(a.name, b.name));
+    const currentSel = overrideSel.value; overrideSel.innerHTML = '<option value="">(SEGUIR CÁLCULO DE IDADE)</option>' + visibleCats.map(c => `<option value="${c.name}">${window.DHNDCategories.categoryLabel(c.name)}</option>`).join('');
     if (visibleCats.some(c => c.name === currentSel)) { overrideSel.value = currentSel; } else { overrideSel.value = ""; }
     if(!birthDate) return;
     const birthYear = parseInt(birthDate.split('-')[0]); const age = SYSTEM_YEAR - birthYear; let cat = "AMADOR";
@@ -6755,7 +6771,7 @@ window.renderAdmCategories = function() {
             <!-- HEADER DO CARD (CLICÁVEL PARA EXPANDIR) -->
             <div style="display:flex; justify-content:space-between; align-items:center; background:#f8fafc; padding:10px; cursor:pointer;" onclick="document.getElementById('${listId}').style.display = document.getElementById('${listId}').style.display === 'none' ? 'block' : 'none'">
                 <div style="display:flex; align-items:center; gap: 8px;">
-                    <b style="font-size:12px; color:#334155;">${c.name}</b>
+                    <b style="font-size:12px; color:#334155;">${window.DHNDCategories.categoryLabel(c.name)}</b>
                     <span style="background:var(--pe-blue); color:white; font-size:9px; padding:2px 6px; border-radius:10px; font-weight:bold;">${qtdAtletas} <i class="fas fa-users"></i></span>
                 </div>
                 <div>
@@ -6956,7 +6972,49 @@ if(!evt.gallery || evt.gallery.length === 0) { area.innerHTML = '<span style="fo
 }
 window.deleteGalleryImage = function(evtId, imgIndex) { if(!isSuperAdmin(loggedUser)) return; showConfirm("EXCLUIR FOTO?", "Tem certeza que deseja excluir esta foto da galeria?", '<i class="fas fa-trash-alt" style="color:var(--pe-red)"></i>', function(res) { if(res) { const evtIndex = db.events.findIndex(e => e.id == evtId); if(evtIndex > -1) { db.events[evtIndex].gallery.splice(imgIndex, 1); saveDB('events'); renderAdmGalleryPreviews(db.events[evtIndex]); } } }); }
 
-window.addEvent = function() { 
+// O arquivo selecionado permanece no formulário em caso de falha. Reaproveite apenas
+// o envio concluído desse mesmo arquivo, na mesma conta, etapa e posição.
+const eventPhotoUploads = new WeakMap();
+async function uploadEventPhotos(event, cover, gallery) {
+    if (!cover && !gallery.length) return;
+    const account = getAuthenticatedProfileAccount(loggedUser);
+    const checkSession = () => {
+        if (!account || !isSuperAdmin(loggedUser) || getAuthenticatedProfileAccount(loggedUser) !== account) {
+            throw Object.assign(new Error('Sessão administrativa inválida'), {code:'storage/unauthenticated'});
+        }
+    };
+    checkSession();
+    if (!/^[0-9]{1,20}$/.test(String(event.id))) throw new Error('Identificador de etapa inválido');
+    await awaitWithTimeout(account.getIdToken(true), 15000, 'storage/timeout', 'Sessão sem confirmação');
+    const send = async (file, kind) => {
+        checkSession();
+        const previous = eventPhotoUploads.get(file);
+        const key = [account.uid, event.id, kind].join('/');
+        if (previous?.key === key) return previous.url;
+        const data = await awaitWithTimeout(new Promise(resolve => compressImage(file, 800, resolve)),
+            15000, 'media/timeout', 'A preparação da foto demorou a responder');
+        const prefix = 'data:image/jpeg;base64,';
+        if (!data?.startsWith(prefix) || data.length <= prefix.length) {
+            throw Object.assign(new Error('Formato de foto inválido'), {code:'media/invalid'});
+        }
+        const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+        if ((data.length - prefix.length) * 3 / 4 - padding > 5 * 1024 * 1024) {
+            throw Object.assign(new Error('Foto maior que 5 MB'), {code:'media/too-large'});
+        }
+        checkSession();
+        const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+        const url = await uploadImageToStorage(data, `eventos/${event.id}/${kind}_${id}.jpg`);
+        if (!url) throw Object.assign(new Error('Link da foto indisponível'), {code:'storage/missing-url'});
+        eventPhotoUploads.set(file, {key, url});
+        return url;
+    };
+    // Uma imagem por vez evita decodificar toda a galeria na memória do celular.
+    if (cover) event.img = await send(cover, 'capa');
+    for (const file of gallery) event.gallery.push(await send(file, 'galeria'));
+    checkSession();
+}
+
+window.addEvent = function() {
     if(!isSuperAdmin(loggedUser)) return toast("Apenas Super Admin pode criar/editar eventos", "error");
     const btn = document.getElementById('btn-save-event'); if(btn.disabled) return;
     const draftId = document.getElementById('adm-evt-id-edit').value;
@@ -6987,23 +7045,13 @@ window.addEvent = function() {
     let hasQualify = false;
     let geralVal = "";
     if (evtType === 'NON_OFFICIAL') {
-        extraVals = {
-            'ELITE': getVal('adm-evt-v-elite'),
-            'FEMININO': getVal('adm-evt-v-feminino'),
-            'SUB-30': getVal('adm-evt-v-sub30'),
-            'JUNIOR': getVal('adm-evt-v-junior'),
-            'INICIANTE': getVal('adm-evt-v-iniciante'),
-            'MASTER A': getVal('adm-evt-v-mastera'),
-            'MASTER B': getVal('adm-evt-v-masterb'),
-            'MASTER C': getVal('adm-evt-v-masterc'),
-            'RÍGIDA': getVal('adm-evt-v-rigida-non'),
-            'ENDURO': getVal('adm-evt-v-enduro-non')
-        };
+        extraVals = Object.fromEntries(nonOfficialFeeFields.map(([name, id]) => [name, getVal(id)]));
         for (const slot of [1, 2]) {
             const name = getVal('adm-evt-n-extra' + slot).trim().toUpperCase();
             if (!name) continue;
-            const isEnduro = registrationCategoryName(name) === 'ENDURO';
-            if (!isEnduro || !extraVals.ENDURO) extraVals[isEnduro ? 'ENDURO' : name] = getVal('adm-evt-v-extra' + slot);
+            const base = registrationCategoryName(name);
+            const key = Object.hasOwn(extraVals, base) ? base : name;
+            if (!extraVals[key]) extraVals[key] = getVal('adm-evt-v-extra' + slot);
         }
         Object.keys(extraVals).forEach(k => { if(!extraVals[k]) delete extraVals[k]; });
     } else {
@@ -7123,25 +7171,7 @@ window.addEvent = function() {
     const gallery = galleryInput && galleryInput.files ? Array.from(galleryInput.files) : [];
     let etapa = cover || gallery.length ? 'midia' : 'conexao';
     btn.innerText = etapa === 'midia' ? 'ENVIANDO FOTOS...' : 'CONECTANDO...';
-    const preparePhoto = file => awaitWithTimeout(new Promise((resolve, reject) => {
-        compressImage(file, 800, base64 => {
-            if (base64) resolve(base64);
-            else reject(Object.assign(new Error('Não foi possível preparar a foto'), {code:'media/invalid'}));
-        });
-    }), 15000, 'media/timeout', 'A preparação da foto demorou a responder');
-    const sendPhoto = async (file, photoPath) => {
-        const base64 = await preparePhoto(file);
-
-        const url = await uploadImageToStorage(base64, photoPath);
-        if (!url) throw Object.assign(new Error('O envio não retornou o endereço da foto'), {code:'storage/missing-url'});
-        return url;
-    };
-    const p1 = cover ? sendPhoto(cover, `capa_${evtObj.id}.jpg`).then(url => { evtObj.img = url; }) : Promise.resolve();
-    const p2 = Promise.all(gallery.map((file, index) => sendPhoto(file, `galeria_${evtObj.id}_${index}_${Date.now()}.jpg`))).then(urls => {
-        evtObj.gallery.push(...urls);
-    });
-    return Promise.all([p1, p2]).then(async () => {
-
+    return uploadEventPhotos(evtObj, cover, gallery).then(async () => {
         etapa = 'gravacao';
         btn.innerText = 'AGUARDANDO CONFIRMAÇÃO...';
         const nextEvents = db.events.slice();
@@ -7159,11 +7189,13 @@ window.addEvent = function() {
         btn.innerText = 'SALVAR EVENTO';
         renderAdmEvents(); clearEventForm(); renderContent('calendar');
     }).catch(error => {
-        console.warn('[EVENT] Falha ao gravar:', error.code || error.message);
+        console.warn('[EVENT] Falha ao gravar:', error.code || 'erro');
         const denied = /permission[\s_-]*denied|unauthorized|unauthenticated/i.test(String(error.code || '') + ' ' + String(error.message || ''));
         let message;
         if (etapa === 'midia') {
-            message = error.code === 'storage/timeout'
+            if (error.code === 'media/invalid') message = 'FOTO INVÁLIDA. ESCOLHA UMA IMAGEM JPG, PNG OU WEBP. OS CAMPOS FORAM MANTIDOS.';
+            else if (error.code === 'media/too-large') message = 'A FOTO PREPARADA PASSOU DE 5 MB. ESCOLHA UMA IMAGEM MENOR.';
+            else message = error.code === 'storage/timeout'
                 ? 'NÃO FOI POSSÍVEL CONFIRMAR O ENVIO DA FOTO A TEMPO. OS CAMPOS E A FOTO SELECIONADA FORAM MANTIDOS.'
                 : denied
                     ? 'O SERVIDOR NÃO AUTORIZOU O ENVIO DA FOTO. OS CAMPOS E A FOTO SELECIONADA FORAM MANTIDOS.'
@@ -7197,28 +7229,17 @@ window.editEvent = function(id) {
         const additionalSeals = window.DHNDScoring.eventSeals(e).filter(seal => seal !== type);
         eventSealFields().forEach((field, index) => setAndSave(field.id, additionalSeals[index] || ''));
         const enduroFee = configuredExtraPrice(e, 'ENDURO');
-        setAndSave('adm-evt-v-enduro-non', type === 'NON_OFFICIAL' ? enduroFee : '');
+        if (type !== 'NON_OFFICIAL') setAndSave('adm-evt-v-enduro-non', '');
         setAndSave('adm-evt-v-enduro', type !== 'NON_OFFICIAL' ? enduroFee : '');
         if (e.type === 'NON_OFFICIAL') {
-            if(e.extraVals) {
-                setAndSave('adm-evt-v-elite', e.extraVals['ELITE'] || '');
-                setAndSave('adm-evt-v-feminino', e.extraVals['FEMININO'] || '');
-                setAndSave('adm-evt-v-sub30', e.extraVals['SUB-30'] || '');
-                setAndSave('adm-evt-v-junior', e.extraVals['JUNIOR'] || '');
-                setAndSave('adm-evt-v-iniciante', e.extraVals['INICIANTE'] || '');
-                setAndSave('adm-evt-v-mastera', e.extraVals['MASTER A'] || '');
-                setAndSave('adm-evt-v-masterb', e.extraVals['MASTER B'] || '');
-                setAndSave('adm-evt-v-masterc', e.extraVals['MASTER C'] || '');
-                setAndSave('adm-evt-v-rigida-non', e.extraVals['RÍGIDA'] || '');
-                const defaultKeys = ['ELITE', 'FEMININO', 'SUB-30', 'JUNIOR', 'INICIANTE', 'MASTER A', 'MASTER B', 'MASTER C', 'RÍGIDA'];
-                const customKeys = Object.keys(e.extraVals)
-                    .filter(k => !defaultKeys.includes(k) && registrationCategoryName(k) !== 'ENDURO');
-                
-                if (customKeys.length > 0) { setAndSave('adm-evt-n-extra1', customKeys[0]); setAndSave('adm-evt-v-extra1', e.extraVals[customKeys[0]]); } 
-                else { setAndSave('adm-evt-n-extra1', ''); setAndSave('adm-evt-v-extra1', ''); }
-                if (customKeys.length > 1) { setAndSave('adm-evt-n-extra2', customKeys[1]); setAndSave('adm-evt-v-extra2', e.extraVals[customKeys[1]]); } 
-                else { setAndSave('adm-evt-n-extra2', ''); setAndSave('adm-evt-v-extra2', ''); }
-            }
+            for (const [name, field] of nonOfficialFeeFields) setAndSave(field, configuredExtraPrice(e, name));
+            const defaultKeys = new Set(nonOfficialFeeFields.map(([name]) => name));
+            const customKeys = Object.keys(e.extraVals || {})
+                .filter(k => !defaultKeys.has(registrationCategoryName(k))).sort(comparePublicCategories);
+            if (customKeys.length > 0) { setAndSave('adm-evt-n-extra1', customKeys[0]); setAndSave('adm-evt-v-extra1', e.extraVals[customKeys[0]]); }
+            else { setAndSave('adm-evt-n-extra1', ''); setAndSave('adm-evt-v-extra1', ''); }
+            if (customKeys.length > 1) { setAndSave('adm-evt-n-extra2', customKeys[1]); setAndSave('adm-evt-v-extra2', e.extraVals[customKeys[1]]); }
+            else { setAndSave('adm-evt-n-extra2', ''); setAndSave('adm-evt-v-extra2', ''); }
         } else {
             if(e.extraVals) { setAndSave('adm-evt-v-estreante', e.extraVals['ESTREANTE (EXTRA)'] || '');
             setAndSave('adm-evt-v-open', e.extraVals['OPEN (EXTRA)'] || ''); setAndSave('adm-evt-v-rigida', e.extraVals['RÍGIDA (EXTRA)'] || ''); setAndSave('adm-evt-v-ebike', e.extraVals['E-BIKE (EXTRA)'] || ''); setAndSave('adm-evt-v-pcd', e.extraVals['PCD (EXTRA)'] || '');
@@ -7340,11 +7361,7 @@ window.compartilListaInscritos = function() {
                     let valStr = evt.val || "0"; 
                     if (evt.type === 'NON_OFFICIAL') {
                          let cleanCat = cat.replace(" (EXTRA)", "");
-                         if (evt.extraVals && evt.extraVals[cat] && evt.extraVals[cat].trim() !== "") {
-                             valStr = evt.extraVals[cat];
-                         } else if (evt.extraVals && evt.extraVals[cleanCat] && evt.extraVals[cleanCat].trim() !== "") {
-                             valStr = evt.extraVals[cleanCat];
-                         }
+                         valStr = configuredExtraPrice(evt, cat) || valStr;
                          cat = cleanCat; 
                     } else {
                          if (i.extraCat && evt.extraVals && evt.extraVals[cat] && evt.extraVals[cat].trim() !== "") valStr = evt.extraVals[cat];
@@ -8531,7 +8548,7 @@ window.addResult = function() {
     
     // NOVO: Inclui a placa (num) no objeto salvo no banco
     const newTime = { evtId: evtId, cpf: cpf, name: name.toUpperCase(), city: city, cat: cat, val: val, status: 'OK', runType: runTypeManual, num: numPlaca };
-    const existingIndex = editIdxInput !== "" ? parseInt(editIdxInput, 10) : db.tempos.findIndex(t => t && String(t.evtId) === String(evtId) && t.cpf === cpf && t.runType === runTypeManual && t.cat === cat );
+    const existingIndex = editIdxInput !== "" ? parseInt(editIdxInput, 10) : db.tempos.findIndex(t => t && String(t.evtId) === String(evtId) && t.cpf === cpf && t.runType === runTypeManual && window.normalizeCatName(t.cat) === cat );
     const performSave = async (idx) => { 
         if (typeof offlineDraftMode==='function' && (offlineDraftMode() || (typeof offlineHasQueuedScoring==='function' && offlineHasQueuedScoring('tempos')))) {
             const next=db.tempos.slice();if(idx>-1) next[idx]=newTime;else next.push(newTime);
@@ -8590,7 +8607,7 @@ window.addResultDNF = function() {
     showConfirm("LANÇAR DNF?", `Deseja registrar DNF (Não Concluiu) para <b>${name}</b> nesta descida?`, '<i class="fas fa-ban" style="color:var(--pe-red)"></i>', function(res) { 
         if(res) {
             const newTime = { evtId: evtId, cpf: cpf, name: name.toUpperCase(), city: city, cat: cat, val: 'DNF', status: 'DNF', runType: runTypeManual };
-            const existingIndex = editIdxInput !== "" ? parseInt(editIdxInput, 10) : db.tempos.findIndex(t => t && String(t.evtId) === String(evtId) && t.cpf === cpf && t.runType === runTypeManual && t.cat === cat );
+            const existingIndex = editIdxInput !== "" ? parseInt(editIdxInput, 10) : db.tempos.findIndex(t => t && String(t.evtId) === String(evtId) && t.cpf === cpf && t.runType === runTypeManual && window.normalizeCatName(t.cat) === cat );
             
             const performSave = (idx) => { 
                 if (typeof offlineDraftMode==='function' && (offlineDraftMode() || (typeof offlineHasQueuedScoring==='function' && offlineHasQueuedScoring('tempos')))) {
@@ -8632,7 +8649,7 @@ setAndSave('adm-res-search', ''); document.getElementById('adm-res-list').style.
 window.editRes = function(index) { 
     const execEdit = () => { const t = db.tempos[index];
     if(!t) return; const setAndSave = (elId, val) => { const el = document.getElementById(elId); if(el) { el.value = val;
-    localStorage.setItem('autosave_' + elId, val); } }; setAndSave('adm-res-evt', t.evtId); setAndSave('adm-res-id', t.cpf || ""); setAndSave('adm-res-name-display', t.name); setAndSave('adm-res-city-edit', t.city); setAndSave('adm-res-cat-edit', t.cat); setAndSave('adm-res-val', t.val);
+    localStorage.setItem('autosave_' + elId, val); } }; setAndSave('adm-res-evt', t.evtId); setAndSave('adm-res-id', t.cpf || ""); setAndSave('adm-res-name-display', t.name); setAndSave('adm-res-city-edit', t.city); setAndSave('adm-res-cat-edit', window.DHNDCategories.categoryLabel(t.cat)); setAndSave('adm-res-val', t.val);
     
     // NOVO: Puxa a placa de volta para a edição
     setAndSave('adm-res-num', t.num || "");
@@ -8660,27 +8677,10 @@ window.renderAdmResults = function() {
     if (catFilter) {
         const currentSelCat = catFilter.value;
         let catHtml = '<option value="ALL">TODAS CATEGORIAS</option>';
-        let catsToShow = [];
-        
-        if (evtId) {
-            const evtObj = db.events.find(e => String(e.id) === String(evtId));
-            if (evtObj && evtObj.type === 'NON_OFFICIAL' && evtObj.extraVals) {
-                catsToShow = Object.keys(evtObj.extraVals).filter(k => evtObj.extraVals[k] && String(evtObj.extraVals[k]).trim() !== "");
-                if (db.config?.categories?.some(category => category.name === 'ENDURO' && category.active)
-                    && !catsToShow.some(name => window.normalizeCatName(name) === 'ENDURO')) catsToShow.push('ENDURO');
-                catsToShow.sort(comparePublicCategories);
-            }
-        }
-        
-        if (catsToShow.length === 0 && db.config && db.config.categories) {
-            catsToShow = db.config.categories.filter(c => c.active).map(c => c.name).sort(comparePublicCategories);
-        }
-        
-        catsToShow.forEach(c => { catHtml += `<option value="${c}">${c}</option>`; });
         catFilter.innerHTML = catHtml;
-        if (currentSelCat && catFilter.querySelector(`option[value="${currentSelCat}"]`)) {
-            catFilter.value = currentSelCat;
-        }
+        for (const name of categoryFilterNames(evtId)) catFilter.add(new Option(name, name));
+        const active = window.DHNDCategories.categoryLabel(currentSelCat);
+        if (Array.from(catFilter.options).some(option => option.value === active)) catFilter.value = active;
     }
     // --------------------------------------------------------
 
@@ -8714,7 +8714,7 @@ window.renderAdmResults = function() {
         let penTag = t.penaltyStr ? ` <span style="color:var(--pe-red); font-size:10px; font-weight:bold; display:block;">(${t.penaltyStr})</span>` : '';
         let valStyle = t.val === 'DNF' ? 'color:var(--pe-red); font-weight:900; font-size:11px;' : '';
         let valDisplay = t.val === 'DNF' ? 'NÃO FINALIZOU' : t.val;
-        return `<div class="adm-card" style="display:flex; flex-direction:column; gap:8px; border: 2px solid #cbd5e1; padding: 12px; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); background: #ffffff;"><div style="display:flex; justify-content:space-between; align-items:start;"><div><div style="font-weight:bold; font-size:13px; color:var(--pe-blue);">${pName} <span class="badge-city">${pCityUF}</span></div><div style="margin-top:4px;">${tags} <span class="${cClass}">${t.cat}</span></div></div><div style="text-align:right;"><b style="font-family:monospace; font-size:15px; background:#f1f5f9; padding:4px 6px; border-radius:6px; border:1px solid #e2e8f0; ${valStyle}">${valDisplay}</b>${penTag}</div></div><div style="display:flex; gap:5px; border-top:1px dashed #e2e8f0; padding-top:10px;"><button class="btn-mini-adm" style="background:#d65a00; color:white; flex:1; font-weight:bold;" onclick="aplicarPenalidade('${realIndex}')"><i class="fas fa-stopwatch"></i> PENALIZAR</button><button class="btn-mini-adm" style="background:var(--pe-blue); flex:1;" onclick="editRes('${realIndex}')"><i class="fas fa-pen"></i> EDITAR</button><button class="btn-mini-adm" style="background:var(--pe-red); width:40px;" onclick="deleteRes('${realIndex}')"><i class="fas fa-trash"></i></button></div></div>`; 
+        return `<div class="adm-card" style="display:flex; flex-direction:column; gap:8px; border: 2px solid #cbd5e1; padding: 12px; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); background: #ffffff;"><div style="display:flex; justify-content:space-between; align-items:start;"><div><div style="font-weight:bold; font-size:13px; color:var(--pe-blue);">${pName} <span class="badge-city">${pCityUF}</span></div><div style="margin-top:4px;">${tags} <span class="${cClass}">${window.DHNDCategories.categoryLabel(t.cat)}</span></div></div><div style="text-align:right;"><b style="font-family:monospace; font-size:15px; background:#f1f5f9; padding:4px 6px; border-radius:6px; border:1px solid #e2e8f0; ${valStyle}">${valDisplay}</b>${penTag}</div></div><div style="display:flex; gap:5px; border-top:1px dashed #e2e8f0; padding-top:10px;"><button class="btn-mini-adm" style="background:#d65a00; color:white; flex:1; font-weight:bold;" onclick="aplicarPenalidade('${realIndex}')"><i class="fas fa-stopwatch"></i> PENALIZAR</button><button class="btn-mini-adm" style="background:var(--pe-blue); flex:1;" onclick="editRes('${realIndex}')"><i class="fas fa-pen"></i> EDITAR</button><button class="btn-mini-adm" style="background:var(--pe-red); width:40px;" onclick="deleteRes('${realIndex}')"><i class="fas fa-trash"></i></button></div></div>`;
     }).join(''); 
 };
 window.deleteRes = function(index) {
@@ -8975,7 +8975,8 @@ function recalcRanking(filterEvtId = 'ALL', filterRegion = 'ALL') {
         }
 
         let timesByCat = {}; let qTimesByCat = {}; 
-        evtTimes.forEach(t => { 
+        evtTimes.forEach(record => {
+            const t = categoryForDisplay(record, evt.type === 'NON_OFFICIAL');
             if(!timesByCat[t.cat]) timesByCat[t.cat] = []; 
             if(!qTimesByCat[t.cat]) qTimesByCat[t.cat] = []; 
             if(t.runType === '1st' || !t.runType) timesByCat[t.cat].push(t); 
@@ -9057,7 +9058,7 @@ window.syncLiveTimes = function(liveData) {
     msVal !== undefined &&
     Number.isFinite(Number(msVal))
 ) {
-                    let strVal = msToTime(msVal); let existingIndex = db.tempos.findIndex(t => t && String(t.evtId) === String(evtId) && t.cpf === cpf && t.cat === cat && t.runType === runTypeDb);
+                    let strVal = msToTime(msVal); let existingIndex = db.tempos.findIndex(t => t && String(t.evtId) === String(evtId) && t.cpf === cpf && window.normalizeCatName(t.cat) === window.normalizeCatName(cat) && t.runType === runTypeDb);
                     if (existingIndex > -1) { if(db.tempos[existingIndex].val !== strVal) { db.tempos[existingIndex].val = strVal; db.tempos[existingIndex].startClock = clockVal; hasChanges = true; } } else { db.tempos.push({ evtId: evtId, cpf: cpf, name: liveAthlete.name, city: liveAthlete.city, cat: cat, val: strVal, startClock: clockVal, status: 'OK', runType: runTypeDb }); hasChanges = true; }
                 }
             };
@@ -9109,7 +9110,7 @@ function gatherAndPushData(win) {
                         
                         if (db.tempos) { 
                             db.tempos.forEach(t => { 
-                                let timeCat = t.cat;
+                                let timeCat = window.DHNDCategories.categoryLabel(t.cat);
                                 if (evtObj && evtObj.type === 'NON_OFFICIAL') timeCat = timeCat.replace(" (EXTRA)", "");
 
                                 let cleanTimeCat = timeCat.replace(" (EXTRA)", "").trim();
@@ -9237,7 +9238,7 @@ function manualRegistrationChoices(event, athlete, catalog = manualRegistrationC
         window.isCarteirinhaLiberada(athlete)) {
         const duplicate = choices.findIndex(item => registrationCategoryName(item.extraCat) === registrationCategoryName(athlete.cat));
         if (duplicate >= 0) choices.splice(duplicate, 1);
-        choices.unshift({value:'principal', label:athlete.cat + ' (principal)', extraCat:null});
+        choices.unshift({value:'principal', label:window.DHNDCategories.categoryLabel(athlete.cat) + ' (principal)', extraCat:null});
     }
     return choices;
 }
@@ -9300,7 +9301,9 @@ window.listarCategoriasInscricaoAdm = function() {
     const choices = manualRegistrationAccount() && event && athlete ? manualRegistrationChoices(event, athlete) : [];
     document.getElementById('adm-registration-label').textContent = choices.length
         ? 'ATLETA · CPF FINAL ' + cleanCPF(athlete.cpf).slice(-4) : 'ATLETA DISPONÍVEL';
+    choices.sort((a, b) => comparePublicCategories(a.extraCat || athlete.cat, b.extraCat || athlete.cat));
     select.replaceChildren(...choices.map(choice => new Option(choice.label, choice.value)));
+    if (choices.some(choice => choice.value === 'principal')) select.value = 'principal';
     select.disabled = !choices.length;
     document.getElementById('adm-registration-submit').disabled = !choices.length || manualRegistrationSaving;
 };
@@ -9434,11 +9437,7 @@ window.renderInscriptions = function() {
                         
                         if (evtObj.type === 'NON_OFFICIAL') {
                             let cleanCat = catNome.replace(" (EXTRA)", "");
-                            if (evtObj.extraVals && evtObj.extraVals[catNome] && evtObj.extraVals[catNome].trim() !== "") {
-                                valStr = evtObj.extraVals[catNome];
-                            } else if (evtObj.extraVals && evtObj.extraVals[cleanCat] && evtObj.extraVals[cleanCat].trim() !== "") {
-                                valStr = evtObj.extraVals[cleanCat];
-                            }
+                            valStr = configuredExtraPrice(evtObj, catNome) || valStr;
                             catNome = cleanCat;
                         } else {
                             if (i.extraCat && evtObj.extraVals && evtObj.extraVals[catNome] && evtObj.extraVals[catNome].trim() !== "") {
@@ -10542,7 +10541,7 @@ window.buscarAdversarioX1 = function() {
     
     if(found.length > 0) {
         list.style.display = 'block';
-        list.innerHTML = found.map(u => `<div class="smart-item" style="padding:10px; border-bottom:1px solid #eee; cursor:pointer;" onclick="selecionarAdversarioX1('${u.cpf}', '${u.nome}')"><b>${u.nome}</b> <span class="badge-city">${u.city}</span><br><span style="font-size:9px; color:#666">${u.cat}</span></div>`).join('');
+        list.innerHTML = found.map(u => `<div class="smart-item" style="padding:10px; border-bottom:1px solid #eee; cursor:pointer;" onclick="selecionarAdversarioX1('${u.cpf}', '${u.nome}')"><b>${u.nome}</b> <span class="badge-city">${u.city}</span><br><span style="font-size:9px; color:#666">${window.DHNDCategories.categoryLabel(u.cat)}</span></div>`).join('');
     } else {
         list.style.display = 'none';
     }

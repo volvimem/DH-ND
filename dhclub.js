@@ -3106,16 +3106,7 @@ function initials(name) {
 
 
 function normalizeCat(c) {
-
-  return String(
-    c || 'GERAL'
-  )
-    .toUpperCase()
-    .replace(
-      'RIGIDA',
-      'RÍGIDA'
-    )
-    .trim()
+  return window.DHNDCategories.categoryLabel(c || 'GERAL')
     .replace(/^ENDURO\s*\((?:EXTRA|OFICIAL)\)$/, 'ENDURO');
 }
 
