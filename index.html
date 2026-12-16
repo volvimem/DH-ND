@@ -167,8 +167,8 @@
             <div class="input-group"><label for="cad-pass-confirm">CONFIRME A SENHA</label><div class="input-wrapper" style="position:relative"><input type="password" id="cad-pass-confirm" minlength="6" autocomplete="new-password" style="padding-right:40px;"><i class="fas fa-eye pass-eye" onclick="togglePass('cad-pass-confirm')"></i></div></div>
             <div class="input-group" style="padding:12px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px">
                 <label for="cad-activation">CÓDIGO DE LIBERAÇÃO DO SUPER ADM</label>
-                <input id="cad-activation" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Cole o código ATIVAR-…">
-                <p style="margin:8px 0 0;font-size:12px;color:#334155">Após confirmar sua identidade com o Super ADM, cole aqui o código de uso único. Ele vale por 5 minutos.</p>
+                <input id="cad-activation" type="password" inputmode="numeric" maxlength="6" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Digite os 6 números">
+                <p style="margin:8px 0 0;font-size:12px;color:#334155">Após confirmar sua identidade com o Super ADM, digite aqui o código de uso único. Ele vale por 5 minutos.</p>
             </div>
             <p style="font-size:13px;margin:10px 0 14px;color:var(--pe-blue)"><i class="fas fa-key" aria-hidden="true"></i> <b>Chave de recuperação</b><br>Ao concluir, copie e guarde sua chave para recuperar a senha.</p>
             <button class="btn" id="btn-confirmar-cadastro" onclick="cadastrar()">CONFIRMAR CADASTRO</button>
@@ -1812,7 +1812,7 @@ refreshListsOnly();
 <script src="maintenance-admin.js?v=1"></script>
 <script src="roster-policy.js?v=3"></script>
 <script src="offline-journal.js?v=1"></script>
-<script src="script.js?v=199"></script>
+<script src="script.js?v=200"></script>
 <script src="login-recovery-ui.js?v=5"></script>
 <script src="direct-timing.js?v=6"></script>
 

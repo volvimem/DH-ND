@@ -2152,9 +2152,11 @@ async function activationReady() {
             });
             if (!response.ok) return false;
             const payload = await response.json();
-            return (payload?.result ?? payload?.data)?.activation === 'v1';
+            return (payload?.result ?? payload?.data)?.activation;
         }));
-        return ready.every(Boolean);
+        // O cliente mantém o formato anterior até a publicação das duas funções.
+        if (ready.every(version => version === 'v2')) return 'v2';
+        return ready.every(version => version === 'v1') ? 'v1' : false;
     } catch (_) { return false; }
     finally { clearTimeout(timer); }
 }
@@ -2168,6 +2170,11 @@ window.abrirCadastro = async function(button) {
         const available = await activationReady();
         if (!button.closest('.screen.active') || document.hidden) return;
         if (!available) return toast('CADASTRO TEMPORARIAMENTE INDISPONÍVEL. TENTE MAIS TARDE OU FALE COM O SUPORTE.', 'error');
+        const field = document.getElementById('cad-activation');
+        field.value = '';
+        field.inputMode = available === 'v2' ? 'numeric' : 'text';
+        field.maxLength = available === 'v2' ? 6 : 29;
+        field.placeholder = available === 'v2' ? 'Digite os 6 números' : 'Código enviado pelo Super ADM';
         trocarTela('cadastro');
     } finally {
         button.disabled = false;
@@ -2199,7 +2206,7 @@ async function requestTemporaryPasswordReset(cpf, code, activation = {}) {
         if (!response.ok || typeof data?.resetCode !== 'string' || !data.resetCode || typeof data.uid !== 'string' || !data.uid) {
             throw new Error('Resposta de acesso temporário inválida.');
         }
-        if (activation.kind && !/^[A-Za-z0-9_-]{22}$/.test(data.receipt || '')) throw new Error('Liberação incompleta');
+        if ((activation.kind || data.receipt != null) && !/^[A-Za-z0-9_-]{22}$/.test(data.receipt || '')) throw new Error('Liberação incompleta');
         return data;
     } finally {
         clearTimeout(timer);
@@ -2365,8 +2372,8 @@ window.fazerLogin = async function() {
         } catch (error) {
             if (!credentialError(error) || !/^(?:\d{6}|DHND-[A-Za-z0-9_-]{22})$/.test(code)) return reportAuthError(error);
             try {
-                const data = await requestTemporaryPasswordReset(cpf, code);
-                openTemporaryPasswordSetup({cpf, remember, resetCode:data.resetCode, uid:data.uid});
+                const data = await requestTemporaryPasswordReset(cpf, code, {action:'login-code'});
+                openTemporaryPasswordSetup({cpf, remember, resetCode:data.resetCode, uid:data.uid, receipt:data.receipt});
                 return true;
             } catch (recoveryError) {
                 if (recoveryError?.code === 'functions/permission-denied') {
@@ -2374,12 +2381,26 @@ window.fazerLogin = async function() {
                     return false;
                 }
                 toast(recoveryError?.code === 'functions/resource-exhausted'
-                    ? 'AGUARDE UM POUCO E TENTE O CÓDIGO NOVAMENTE.'
+                    ? 'AGUARDE 45 SEGUNDOS ANTES DE TENTAR NOVAMENTE.'
                     : 'NÃO FOI POSSÍVEL VALIDAR O CÓDIGO TEMPORÁRIO. VERIFIQUE A CONEXÃO E TENTE NOVAMENTE.', 'error');
                 return false;
             }
         }
-        return await finishLogin(cpf, remember);
+        const opened = await finishLogin(cpf, remember);
+        // Se uma ficha antiga ainda não vinculada tinha a mesma senha numérica,
+        // a autenticação pode ter sido aceita sem abrir o perfil. Só o recibo
+        // do servidor autoriza continuar a ativação nesse caso.
+        if (!opened && /^\d{6}$/.test(code) && auth.currentUser?.email?.toLowerCase() === email && !loggedUser) {
+            const uid = auth.currentUser.uid;
+            try {
+                const data = await requestTemporaryPasswordReset(cpf, code, {kind:'legacy'});
+                if (data.uid === uid && auth.currentUser?.uid === uid && !loggedUser) {
+                    openTemporaryPasswordSetup({cpf,remember,resetCode:data.resetCode,uid,receipt:data.receipt});
+                    return true;
+                }
+            } catch (_) { /* Manter a mensagem da verificação do perfil. */ }
+        }
+        return opened;
     } catch (_) {
         toast('LOGIN VALIDADO, MAS NÃO FOI POSSÍVEL ABRIR O APP. TENTE NOVAMENTE.', 'error');
         return false;
@@ -2657,8 +2678,8 @@ window.cadastrar = async function() {
     }
     const activation = document.getElementById('cad-activation');
     const code = activation.value.trim();
-    if (!/^ATIVAR-[A-Za-z0-9_-]{22}$/.test(code)) {
-        return toast('PEÇA O CÓDIGO DE LIBERAÇÃO AO SUPER ADM E COLE NO CADASTRO.', 'error');
+    if (!/^\d{6}$/.test(code) && !(activation.inputMode === 'text' && /^ATIVAR-[A-Za-z0-9_-]{22}$/.test(code))) {
+        return toast(activation.inputMode === 'numeric' ? 'DIGITE OS 6 NÚMEROS DO CÓDIGO DE LIBERAÇÃO.' : 'CONFIRA O CÓDIGO DE LIBERAÇÃO DO SUPER ADM.', 'error');
     }
     const profile = {nome, tel, city, uf, gender, cat, nasc, cbc};
     const button = document.getElementById('btn-confirmar-cadastro');
@@ -2692,6 +2713,7 @@ window.cadastrar = async function() {
         if (['auth/weak-password','auth/password-does-not-meet-requirements'].includes(error?.code)) {
             return toast('ESCOLHA UMA SENHA MAIS FORTE E CONFIRME DE NOVO.', 'error');
         }
+        if (error?.code === 'functions/resource-exhausted') return toast('AGUARDE 45 SEGUNDOS ANTES DE TENTAR NOVAMENTE.', 'error');
         if (error?.code === 'functions/invalid-argument') return toast('CONFIRA NOME, WHATSAPP, CIDADE, DATA E CATEGORIA.', 'error');
         if (['functions/permission-denied','auth/invalid-action-code','auth/expired-action-code'].includes(error?.code)) {
             registrationGrant = null;
@@ -6510,8 +6532,9 @@ function prepareAccessCode(fromEditor) {
         if (!same() || button.disabled || !maintenanceOnlineReady()) return;
         button.disabled = true;
         try {
+            let available = 'v2';
             if (kind !== 'linked') {
-                const available = await activationReady();
+                available = await activationReady();
                 if (!same() || document.hidden) return;
                 if (!available) {
                     help.textContent = 'LIBERAÇÃO TEMPORARIAMENTE INDISPONÍVEL. CONFIRA A CONEXÃO E A ATUALIZAÇÃO DAS DUAS FUNÇÕES NO FIREBASE.';
@@ -6521,8 +6544,10 @@ function prepareAccessCode(fromEditor) {
             const operation = kind === 'linked' ? {cpf,format:'pin'} : {cpf,action:'approve-activation',kind,verified:true};
             const data = await accountAction(account,operation);
             if (!same() || document.hidden) return;
-            const pattern = kind==='linked' ? /^\d{6}$/ : /^ATIVAR-[A-Za-z0-9_-]{22}$/;
-            if (!pattern.test(data?.code || '')) throw new Error('Resposta inválida');
+            const pattern = available==='v2' ? /^\d{6}$/ : /^ATIVAR-[A-Za-z0-9_-]{22}$/;
+            if (typeof data?.code !== 'string' || !pattern.test(data.code)) throw new Error('Resposta inválida');
+            display.style.fontSize = available === 'v2' ? '26px' : '14px';
+            display.style.letterSpacing = available === 'v2' ? '0.14em' : 'normal';
             const where = kind === 'new' ? 'Criar nova conta → Código de liberação' : 'Acessar conta → Senha';
             help.textContent = 'CPF final ' + cpf.slice(-4) + ' · ' + where + '. Um uso em até 5 minutos.';
             display.textContent = data.code;

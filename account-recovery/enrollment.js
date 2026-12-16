@@ -73,7 +73,7 @@ function locate(users, cpf, uid) {
 }
 
 function createEnrollment({auth, now, HttpsError, serviceCall, findAuthUser, isAthleteAccount,
-    authenticatedAthlete, extractResetCode, normalizeCpf, formatCpf, rosterMatches}) {
+    authenticatedAthlete, extractResetCode, normalizeCpf, formatCpf, rosterMatches, createPin, verifyPinAttempt}) {
     const denied = () => new HttpsError('permission-denied', 'Liberação inválida ou expirada. Procure o suporte.');
     const blocked = reason => new HttpsError('failed-precondition', 'Verifique o vínculo antes de continuar.', {reason});
     const ref = (db,cpf) => db.ref(ACTIVATIONS + '/' + digest(cpf));
@@ -107,8 +107,8 @@ function createEnrollment({auth, now, HttpsError, serviceCall, findAuthUser, isA
         if (account && !validAccount(account,cpf,adminUid)) throw blocked('protected');
         const row = locate(await usersAt(db),cpf,account?.uid);
         if (row.kind !== data.kind) throw blocked('check-registration');
-        const code = 'ATIVAR-' + random();
-        const grant = {stage:'issued',kind:row.kind,adminUid,codeDigest:digest(code),
+        const {code,credentials} = await createPin();
+        const grant = {stage:'issued',kind:row.kind,adminUid,...credentials,
             expectedUid:account?.uid || '',expiresAt:now()+TTL};
         if (row.kind === 'legacy') {
             grant.rowKey = row.key;
@@ -128,21 +128,36 @@ function createEnrollment({auth, now, HttpsError, serviceCall, findAuthUser, isA
             const next = {...current,stage:to,nonce};
             delete next.codeDigest;
             delete next.receiptDigest;
+            for (const name of ['format','pinSalt','pinDigest','attempts','nextAttemptAt','reservation']) delete next[name];
             return next;
         },undefined,false));
         if (!result.committed || result.snapshot.val()?.nonce !== nonce || !previous) throw denied();
         return {previous,nonce};
     }
 
-    async function redeem(request, db, adminUid, cpf, code) {
-        const kind = request.data?.kind;
+    async function redeem(request, db, adminUid, cpf, code, fromLogin=false) {
+        const kind = fromLogin ? 'legacy' : request.data?.kind;
+        if (fromLogin && !validCpf(cpf)) return null;
         if (!validCpf(cpf) || !['new','legacy'].includes(kind)) throw denied();
         const fields = kind==='new' ? registrationFields(request.data.profile) : null;
         if (kind==='new' && !fields) throw new HttpsError('invalid-argument','Revise os campos do cadastro.');
         const reference=ref(db,cpf);
-        const matches = g => g.kind===kind && g.adminUid===adminUid && same(g.codeDigest,code);
         const grant=(await serviceCall('activation_read',()=>reference.get())).val();
-        if (!isValid(grant,'issued') || !matches(grant)) throw denied();
+        const eligible = g => isValid(g,'issued') && g.kind===kind && g.adminUid===adminUid;
+        if (fromLogin && (!eligible(grant) || grant.format !== 'pin')) return null;
+        if (!eligible(grant)) throw denied();
+        let matches;
+        if (grant.format === 'pin') {
+            if (!/^\d{6}$/.test(code)) throw denied();
+            const reservation=await verifyPinAttempt(reference,grant,code);
+            matches = g => eligible(g) && g.format === 'pin' && g.pinSalt === grant.pinSalt &&
+                g.pinDigest === grant.pinDigest && g.reservation === reservation && g.expectedUid === grant.expectedUid;
+        } else {
+            // Aceitar apenas liberações antigas ainda válidas na passagem de versão.
+            if (grant.format || !/^ATIVAR-[A-Za-z0-9_-]{22}$/.test(code)) throw denied();
+            matches = g => eligible(g) && !g.format && same(g.codeDigest,code);
+            if (!matches(grant)) throw denied();
+        }
         await ensureOnline(db);
         const admin=await findAuthUser('activation_admin',()=>auth.getUser(adminUid));
         if (!admin || admin.disabled) throw denied();

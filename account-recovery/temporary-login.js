@@ -11,6 +11,7 @@ const RECENT_AUTH_MS = 5 * 60 * 1000;
 const NEW_ACCOUNT_MS = 10 * 60 * 1000;
 const PENDING_EXPIRATION_MS = 24 * 60 * 60 * 1000;
 const PIN_COOLDOWN_MS = 45 * 1000;
+const MAX_PIN_ATTEMPTS = 5;
 const deriveKey = promisify(scrypt);
 
 function normalizeCpf(value) {
@@ -70,14 +71,22 @@ function matchesRecoveryKey(record, codeDigest) {
 }
 
 function isActivePinGrant(grant, currentTime) {
-    return isActiveGrant(grant, currentTime) && grant.format === 'pin' &&
+    // Uma liberação pode preceder a criação do UID. Ela vive em outra
+    // referência e sempre precisa de finalidade, aprovação e recibo próprios.
+    const live = grant?.stage === 'issued'
+        ? typeof grant.expectedUid === 'string' && Number.isSafeInteger(grant.expiresAt) && grant.expiresAt > currentTime
+        : isActiveGrant(grant, currentTime);
+    return live && grant.format === 'pin' &&
         typeof grant.pinSalt === 'string' && /^[a-f0-9]{32}$/.test(grant.pinSalt) &&
         typeof grant.pinDigest === 'string' && /^[a-f0-9]{64}$/.test(grant.pinDigest) &&
+        Number.isSafeInteger(grant.attempts) && grant.attempts >= 0 &&
         (grant.nextAttemptAt == null || (Number.isSafeInteger(grant.nextAttemptAt) && grant.nextAttemptAt >= 0));
 }
 
 function matchesPinGrant(current, issued, currentTime) {
     return isActivePinGrant(current, currentTime) && current.uid === issued.uid &&
+        current.stage === issued.stage && current.kind === issued.kind &&
+        current.expectedUid === issued.expectedUid && current.adminUid === issued.adminUid &&
         current.pinSalt === issued.pinSalt && current.pinDigest === issued.pinDigest;
 }
 
@@ -212,17 +221,26 @@ function createRecoveryHandlers({
         return serviceCall(stage, () => reference.transaction(current => update(current) ?? current ?? null, undefined, false));
     }
 
+    async function createPin() {
+        const code = String(randomInteger(0, 1_000_000)).padStart(6, '0');
+        const pinSalt = randomBytes(16).toString('hex');
+        const pinDigest = await serviceCall('issue_pin_hash', () => digestPin(code, pinSalt));
+        return {code, credentials:{format:'pin', pinSalt, pinDigest, attempts:0}};
+    }
+
     async function verifyPinAttempt(reference, grant, pin) {
         const startedAt = now();
         if (!isActivePinGrant(grant, startedAt)) throw invalidCode();
+        if (grant.attempts >= MAX_PIN_ATTEMPTS) throw invalidCode();
         if (grant.nextAttemptAt > startedAt) throw pinCooldown();
 
         // Reserve the cooldown before running scrypt so concurrent guesses cannot bypass it.
         const reservation = randomBytes(16).toString('base64url');
         const result = await updateGrant(reference, 'redeem_pin_reserve', current => {
             const currentTime = now();
-            if (!matchesPinGrant(current, grant, currentTime) || current.nextAttemptAt > currentTime) return;
-            return {...current, nextAttemptAt: currentTime + PIN_COOLDOWN_MS, reservation};
+            if (!matchesPinGrant(current, grant, currentTime) || current.nextAttemptAt > currentTime ||
+                current.attempts >= MAX_PIN_ATTEMPTS) return;
+            return {...current, attempts:current.attempts+1, nextAttemptAt:currentTime + PIN_COOLDOWN_MS, reservation};
         });
         const reserved = result.snapshot.val();
         if (!result.committed || reserved?.reservation !== reservation) {
@@ -233,6 +251,7 @@ function createRecoveryHandlers({
 
         const submittedDigest = await serviceCall('redeem_pin_hash', () => digestPin(pin, grant.pinSalt));
         if (!equalDigest(grant.pinDigest, submittedDigest)) throw invalidCode();
+        return reservation;
     }
 
     async function authenticatedAthlete(request, cpf, adminUid, recent) {
@@ -301,12 +320,12 @@ function createRecoveryHandlers({
     }
 
     const enrollment = createEnrollment({auth, now, HttpsError, serviceCall, findAuthUser, isAthleteAccount,
-        authenticatedAthlete, extractResetCode, normalizeCpf, formatCpf, rosterMatches});
+        authenticatedAthlete, extractResetCode, normalizeCpf, formatCpf, rosterMatches, createPin, verifyPinAttempt});
 
     async function issue(request) {
         const adminUid = configuredAdmin('issue_config');
         const action = request.data?.action;
-        if (action === 'activation-ready') return {activation:'v1'};
+        if (action === 'activation-ready') return {activation:'v2'};
         if (action === 'activation-finish' || action === 'own-profile') {
             if (!request.auth?.uid) throw invalidCode();
             return enrollment.self(request, await serviceCall('self_connect', getDatabase), adminUid);
@@ -331,10 +350,7 @@ function createRecoveryHandlers({
         let code;
         let credentials;
         if (request.data?.format === 'pin') {
-            code = String(randomInteger(0, 1_000_000)).padStart(6, '0');
-            const pinSalt = randomBytes(16).toString('hex');
-            const pinDigest = await serviceCall('issue_pin_hash', () => digestPin(code, pinSalt));
-            credentials = {format: 'pin', pinSalt, pinDigest, attempts: 0};
+            ({code,credentials} = await createPin());
         } else {
             code = 'DHND-' + randomBytes(16).toString('base64url');
             credentials = {codeDigest: digest(code)};
@@ -350,7 +366,7 @@ function createRecoveryHandlers({
     async function redeem(request) {
         if (request.data?.action === 'activation-ready') {
             configuredAdmin('redeem_config');
-            return {activation:'v1'};
+            return {activation:'v2'};
         }
         const cpf = normalizeCpf(request.data?.cpf);
         const code = typeof request.data?.code === 'string' ? request.data.code.trim() : '';
@@ -364,11 +380,21 @@ function createRecoveryHandlers({
 
         const adminUid = configuredAdmin('redeem_config');
         const database = await serviceCall('redeem_database_connect', getDatabase);
+        if (isPin && request.data?.kind != null) {
+            return enrollment.redeem(request,database,adminUid,cpf,code);
+        }
+        if (isPin && request.data?.action === 'login-code') {
+            // O mesmo campo recebe o PIN de uma conta vinculada ou de uma ficha antiga.
+            // Um código de cadastro novo nunca pode ativar uma ficha no login.
+            const activation = await enrollment.redeem(request,database,adminUid,cpf,code,true);
+            if (activation) return activation;
+        }
         const reference = grantReference(database, cpf, isRecoveryKey);
         const grant = (await serviceCall('redeem_grant_read', () => reference.get())).val();
         const codeDigest = isPin ? null : digest(code);
+        let reservation;
         if (isPin) {
-            await verifyPinAttempt(reference, grant, code);
+            reservation = await verifyPinAttempt(reference, grant, code);
         } else if (isRecoveryKey) {
             if (!matchesRecoveryKey(grant, codeDigest)) throw invalidCode();
         } else if (!matchesLongGrant(grant, codeDigest, now())) {
@@ -379,7 +405,7 @@ function createRecoveryHandlers({
         const result = await updateGrant(reference, 'redeem_grant_claim', current => {
             if (current?.uid !== grant.uid) return;
             const matches = isPin
-                ? matchesPinGrant(current, grant, now())
+                ? matchesPinGrant(current, grant, now()) && current.reservation === reservation
                 : isRecoveryKey ? matchesRecoveryKey(current, codeDigest) : matchesLongGrant(current, codeDigest, now());
             if (!matches) return;
             return {claim};

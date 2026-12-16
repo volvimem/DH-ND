@@ -17,8 +17,8 @@ EXPECTED = {
     'index.js': 'fe1890a49ea5806cce002b35a575cb8ec0f12c3a52624c7896c4959d91b26b53',
     'package.json': '09c045e8505aba78230f4b8638a52ccf2ec9fa5b639a788af4bd23ba83d4adca',
     'package-lock.json': 'f2ccdd3a0a17044d10e520b625706f59b78aac28883eafc1a47c104ef3dfb701',
-    'enrollment.js': '1f22741b131e433ba2807c73c4ad9e3e6f815980523c09bdf58c0ec02abff3e1',
-    'temporary-login.js': '4ba52112064df78b9453f9c43c8857321cb07631e3a46748331ef77b83192b9b'
+    'enrollment.js': '622ae0bb59bdabe5bfe1bcd51216aa8fba933a8ec71bc019db4e13733dcb98cf',
+    'temporary-login.js': '6b1150694f96ecead709a2e4a68df37945e65649f7a0e48fa3aeefa623f0279b'
 }
 ENV = ('DHND_RECOVERY_ADMIN_UID', 'DHND_RECOVERY_SERVICE_ACCOUNT', 'DHND_RECOVERY_DATABASE_URL')
 BASE = ['--project='+PROJECT, '--region='+REGION, '--quiet']
@@ -57,7 +57,7 @@ def ready(name):
     try:
         with urlopen(req, timeout=15) as response:
             body = json.load(response)
-            return (body.get('result') or body.get('data') or {}).get('activation') == 'v1'
+            return (body.get('result') or body.get('data') or {}).get('activation') == 'v2'
     except (URLError, TimeoutError, ValueError):
         return False
 
