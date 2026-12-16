@@ -37,6 +37,30 @@ test('o cadastro vinculado entra pelo UID e o Super ADM legado depende de confir
     assert.equal(ctx.selectAuthenticatedProfile([profile], cpf, 'outra-conta').user, null);
 });
 
+test('o painel do organizador só é completo para a conta confirmada pelo servidor', () => {
+    const account = {uid, email:cpf + '@dhpe.com.br'};
+    const auth = {currentUser:account};
+    const actor = {uid,cpf,role:'ORGANIZER'};
+    const ctx = vm.createContext({cleanCPF,auth,verifiedLoginIdentity:null});
+    loadFunction(source, 'getAuthenticatedProfileAccount', ctx);
+    loadFunction(source.replace('window.isSuperAdmin = ', ''), 'isSuperAdmin', ctx);
+    assert.equal(ctx.isSuperAdmin({...actor,role:'ADMIN'}), true);
+    assert.equal(ctx.isSuperAdmin({...actor,serverAdmin:true}), false);
+    ctx.verifiedLoginIdentity = {uid,cpf,serverAdmin:false};
+    assert.equal(ctx.isSuperAdmin(actor), false);
+    ctx.verifiedLoginIdentity.serverAdmin = true;
+    assert.equal(ctx.isSuperAdmin(actor), true);
+    for (const changes of [{uid:''},{uid:'outro'},{cpf:'11111111111'},{role:'USER'}]) {
+        assert.equal(ctx.isSuperAdmin({...actor,...changes}), false);
+    }
+    auth.currentUser = {...account,email:'outra-conta@example.invalid'};
+    assert.equal(ctx.isSuperAdmin(actor), false);
+    auth.currentUser = {...account,uid:'outro'};
+    assert.equal(ctx.isSuperAdmin(actor), false);
+    auth.currentUser = null;
+    assert.equal(ctx.isSuperAdmin(actor), false);
+});
+
 test('a cronometragem exige senha configurada no painel principal e na janela ao vivo', () => {
     const ctx = vm.createContext({db:{config:{}}});
     loadFunction(source, 'matchesTimingMasterPassword', ctx);

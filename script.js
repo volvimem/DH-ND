@@ -46,6 +46,7 @@ function getEventYear(event) {
 
 
 let currentTab = 'calendar'; let loggedUser = null; let currentAdmSection = null;
+let verifiedLoginIdentity = null;
 let maintenanceDomReady = false;
 let maintenanceAppOpened = false;
 let maintenanceSavedSession = null;
@@ -476,7 +477,22 @@ let c = catName.toUpperCase().trim(); if(c === "OPEN") return "OPEN (EXTRA)"; if
 if(c === "RÍGIDA" || c === "RIGIDA") return "RÍGIDA (EXTRA)"; if (/^ENDURO(?:\s*\((?:EXTRA|OFICIAL)\))?$/.test(c)) return "ENDURO"; if(c === "E-BIKE") return "E-BIKE (EXTRA)";
 if(c === "PCD") return "PCD (EXTRA)"; return c; };
 
-window.isSuperAdmin = user => user?.role === 'ADMIN';
+// A conta geral também pode constar como organizador de etapas. A confirmação
+// privada vale somente na sessão autenticada e nunca é gravada no cadastro.
+window.isSuperAdmin = function isSuperAdmin(user) {
+    if (user?.role === 'ADMIN') return true;
+    const identity = verifiedLoginIdentity;
+    return user?.role === 'ORGANIZER' && identity?.serverAdmin === true &&
+        user.uid === identity.uid && cleanCPF(user.cpf) === identity.cpf &&
+        !!getAuthenticatedProfileAccount(user);
+};
+
+function revokeServerAdmin() {
+    verifiedLoginIdentity.serverAdmin = false;
+    if (currentTab !== 'adm') return;
+    applyAdminPermissions();
+    openAdmSection('menu');
+}
 
 window.canManageEvent = function(evtId) {
     if(isSuperAdmin(loggedUser)) return true;
@@ -1258,6 +1274,10 @@ function replaceRoster(rawUsers) {
         loggedUser = current;
         updateSessionStorage();
     }
+    if (verifiedLoginIdentity?.serverAdmin && (current?.role !== 'ORGANIZER' ||
+        current.uid !== verifiedLoginIdentity.uid || !confirmedOfflineProfile(rawUsers, cpf, uid))) {
+        revokeServerAdmin();
+    }
 }
 
 function stopRosterSync() {
@@ -1431,7 +1451,11 @@ document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && rosterConnected) void confirmRosterFromFirebase();
 });
 if (database) startDatabaseSync();
-if (auth) auth.onAuthStateChanged(() => {
+if (auth) auth.onAuthStateChanged(account => {
+    if (verifiedLoginIdentity?.serverAdmin && (account?.uid !== verifiedLoginIdentity.uid ||
+        account.email?.toLowerCase() !== verifiedLoginIdentity.cpf + '@dhpe.com.br')) {
+        revokeServerAdmin();
+    }
     if (!maintenanceAllowsApp()) return;
     if (!activeDatabaseRef) startDatabaseSync();
     else if (rosterConnected) void confirmRosterFromFirebase();
@@ -2082,7 +2106,6 @@ if (input.type === "password") { input.type = "text"; icon.classList.remove("fa-
 // 7. SISTEMA DE LOGIN, CADASTRO E CONTAS
 // ==========================================================
 let loginInProgress = false;
-let verifiedLoginIdentity = null;
 const cachedCodeToggle = document.getElementById('btn-login-code-mode');
 if (cachedCodeToggle) cachedCodeToggle.hidden = true;
 
@@ -2457,7 +2480,7 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
     }
     const root = loginProfileRoot();
     let result = {user:null, code:'profile/missing'};
-    let legacyAdmin = false;
+    let legacyAdmin = false, serverAdmin = false;
     // A local roster can be edited in the browser; every new login must confirm
     // the UID binding against the server before granting a profile.
     if (!result.user) {
@@ -2475,6 +2498,16 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
             }), 16000, 'profile/timeout', 'Tempo de leitura esgotado');
             if (!sameSession()) return false;
             result = selectAuthenticatedProfile(users, cpfClean, uid, false);
+            if (result.user?.role === 'ORGANIZER' && result.user.uid === uid &&
+                confirmedOfflineProfile(users, cpfClean, uid)) {
+                try {
+                    serverAdmin = await window.dhndMaintenance.confirmAdminAccess() === true;
+                } catch (_) {
+                    // Sem confirmação, continuam valendo somente as etapas do organizador.
+                    serverAdmin = false;
+                }
+                if (!sameSession()) return false;
+            }
             if (result.code === 'profile/admin-pending') {
                 // A leitura das configurações privadas já exige autorização administrativa no Firebase.
                 try {
@@ -2526,7 +2559,7 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
         return false;
     }
     if (!sameSession()) return false;
-    verifiedLoginIdentity = {cpf:cpfClean, uid, legacyAdmin};
+    verifiedLoginIdentity = {cpf:cpfClean, uid, legacyAdmin, serverAdmin};
     executeLogin(result.user, remember, isRestoring);
     return true;
 }
@@ -7195,12 +7228,13 @@ window.demoteOrg = function(cpf) {
     };
     const organizer = organizerForCpf();
     if (!organizer) return toast('ATLETA NÃO ENCONTRADO.', 'error');
+    if (isSuperAdmin(organizer)) return toast('O ADMINISTRADOR GERAL NÃO PODE SER REMOVIDO DA EQUIPE.', 'error');
     if (organizer.role !== 'ORGANIZER') return toast('ESTA AÇÃO É EXCLUSIVA PARA ORGANIZADORES.', 'error');
     const name = escapeRegistrationOption(organizer.nome || 'este organizador');
     showConfirm('REMOVER DA EQUIPE?', `Tem certeza que deseja remover <b>${name}</b> do painel de organização? Ele(a) perderá os acessos administrativos.`, '<i class="fas fa-user-times" style="color:var(--pe-red)"></i>', async confirmed => {
         if (!confirmed || !isSuperAdmin(loggedUser)) return;
         const profile = organizerForCpf();
-        if (!profile || profile.role !== 'ORGANIZER') return toast('O ACESSO DO ORGANIZADOR MUDOU. CONFIRA A LISTA.', 'error');
+        if (!profile || profile.role !== 'ORGANIZER' || isSuperAdmin(profile)) return toast('O ACESSO DO ORGANIZADOR MUDOU. CONFIRA A LISTA.', 'error');
         profile.role = 'USER';
         if (!await saveDB('users')) return;
         window.logAction('Removeu o acesso de organizador de ' + name);

@@ -311,6 +311,11 @@
             return state.ready && !state.offline && state.onlineReady && sdkConnected &&
                 global.navigator?.onLine !== false && capture().key === verifiedIdentity;
         }
+        // A confirmação do painel precisa somente do sinal privado, sem a lista de CPFs.
+        async function confirmAdminAccess() {
+            const actor = capture();
+            return await read(ROOT + '/adminAccess', actor, undefined, true) === true;
+        }
         async function getPolicy() {
             const actor = capture();
             const result = rootPolicy(await read(ROOT, actor));
@@ -441,7 +446,7 @@
             global.addEventListener('focus', () => { if (!state.allowed || !sdkConnected) resumeAccess(); });
         }
         schedule(false);
-        return {state, guard, guardOnline, confirmOpenSession:rememberOpenSession, offlineAvailable:()=>hasOfflineGrant(), refreshIdentity, beginLogin, getPolicy, savePolicy};
+        return {state, guard, guardOnline, confirmOpenSession:rememberOpenSession, offlineAvailable:()=>hasOfflineGrant(), refreshIdentity, beginLogin, confirmAdminAccess, getPolicy, savePolicy};
     }
     global.DHNDMaintenance = {create};
 })(window);

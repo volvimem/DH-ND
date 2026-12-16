@@ -289,6 +289,28 @@ async function runSuite(options={}) {
   await test('beginLogin requests the existing login flow without granting application access',async()=>{
     const h=await started({profile:null},null);h.gate.beginLogin();await flush();assert.equal(h.calls.login,1);assert.equal(h.gate.state.loginRequested,true);assert.equal(h.gate.guard(),false);
   });
+  await test('a consulta do painel exige confirmação privada e booleana mesmo fora da manutenção',async()=>{
+    const h=await started({profile:null,remote:{public:{enabled:false},adminStatus:200,admin:true}});
+    const initial=h.requests.length;
+    for (const [adminStatus,admin,expected] of [[200,true,true],[200,false,false],[200,null,false],[200,'true',false],[403,true,false],[401,true,false]]) {
+      Object.assign(h.remote,{adminStatus,admin});
+      assert.equal(await h.gate.confirmAdminAccess(),expected);
+    }
+    const requests=h.requests.slice(initial);
+    assert.equal(requests.length,6);
+    assert.ok(requests.every(r=>r.path==='/'+ROOT+'/adminAccess.json' && r.init.cache==='no-store'));
+    assert.equal(h.gate.state.admin,false);
+    assert.equal(h.writes.length,0);
+  });
+  await test('a autorização do painel não passa para outra conta durante a leitura',async()=>{
+    const h=await started({profile:null,remote:{public:{enabled:false},adminStatus:200,admin:true}});
+    h.holdNext.add('/'+ROOT+'/adminAccess.json');
+    const pending=h.gate.confirmAdminAccess();
+    await flush();
+    await h.emitAuth(firebaseUser({uid:'fixture-other'}));
+    h.heldRequests[0].resolve();
+    await assert.rejects(pending,error=>error.code==='maintenance/stale');
+  });
   await test('getPolicy uses server root authorization before local admin state and never grants admission',async()=>{
     const h=await started({remote:{own:false,admin:false,adminStatus:403}});assert.equal(h.gate.state.admin,false);assert.equal(h.gate.guard(),false);
     const result=await h.gate.getPolicy();assert.equal(result.public.enabled,true);assert.deepEqual(clone(result.allowedCpfs),{[CPF]:true});assert.equal(h.gate.state.admin,false);assert.equal(h.gate.guard(),false);
