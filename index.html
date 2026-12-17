@@ -167,11 +167,12 @@
             <div class="input-group" style="margin-top:15px"><label for="cad-pass">SENHA (MÍNIMO 6 CARACTERES)</label><div class="input-wrapper" style="position:relative"><input type="password" id="cad-pass" minlength="6" autocomplete="new-password" style="padding-right:40px;"><i class="fas fa-eye pass-eye" onclick="togglePass('cad-pass')"></i></div></div>
             <div class="input-group"><label for="cad-pass-confirm">CONFIRME A SENHA</label><div class="input-wrapper" style="position:relative"><input type="password" id="cad-pass-confirm" minlength="6" autocomplete="new-password" style="padding-right:40px;"><i class="fas fa-eye pass-eye" onclick="togglePass('cad-pass-confirm')"></i></div></div>
             <div class="input-group" style="padding:12px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px">
-                <label for="cad-activation">CÓDIGO DE LIBERAÇÃO DO SUPER ADM</label>
-                <input id="cad-activation" type="password" inputmode="numeric" maxlength="6" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Digite os 6 números">
-                <p style="margin:8px 0 0;font-size:12px;color:#334155">Após confirmar sua identidade com o Super ADM, digite aqui o código de uso único. Ele vale por 5 minutos.</p>
+                <label for="cad-personal">CRIE SUA CHAVE DE SEGURANÇA</label>
+                <input id="cad-personal" type="password" autocomplete="off" maxlength="80" placeholder="Nome, números ou frase" spellcheck="false">
+                <p style="margin:8px 0;font-size:13px;color:#334155">Use de 10 a 80 caracteres. Evite dados fáceis de adivinhar. Escolha uma chave diferente da senha e guarde em local seguro.</p>
+                <label for="cad-repeat">CONFIRME A CHAVE</label>
+                <input id="cad-repeat" type="password" autocomplete="off" maxlength="80" spellcheck="false">
             </div>
-            <p style="font-size:13px;margin:10px 0 14px;color:var(--pe-blue)"><i class="fas fa-key" aria-hidden="true"></i> <b>Chave de recuperação</b><br>Ao concluir, copie e guarde sua chave para recuperar a senha.</p>
             <button class="btn" id="btn-confirmar-cadastro" onclick="cadastrar()">CONFIRMAR CADASTRO</button>
         </div>
     </div>
@@ -406,9 +407,15 @@
                 <div class="input-group">
                     <input id="prof-recovery-password" type="password" autocomplete="current-password" aria-label="Senha atual para gerar a chave" placeholder="Confirme sua senha atual">
                 </div>
-                <button type="button" id="btn-create-recovery-key" class="btn" onclick="gerarMinhaChaveRecuperacao()">GERAR CHAVE DE RECUPERAÇÃO</button>
+                <div class="input-group"><label for="prof-personal">CRIE SUA CHAVE DE SEGURANÇA</label>
+                <input id="prof-personal" type="password" autocomplete="off" maxlength="80" placeholder="Nome, números ou frase" spellcheck="false">
+                <p style="margin:8px 0;font-size:13px;color:#334155">Use de 10 a 80 caracteres. Evite dados fáceis de adivinhar. Escolha uma chave diferente da senha e guarde em local seguro.</p>
+                <label for="prof-repeat">CONFIRME A CHAVE</label>
+                <input id="prof-repeat" type="password" autocomplete="off" maxlength="80" spellcheck="false">
+            </div>
+                <button type="button" id="btn-create-recovery-key" class="btn" onclick="gerarMinhaChaveRecuperacao()">SALVAR CHAVE DE SEGURANÇA</button>
                 <div id="prof-recovery-key-display" aria-live="polite" style="margin-top:12px; overflow-wrap:anywhere; user-select:all; font-family:monospace; font-weight:700;"></div>
-                <p id="prof-recovery-key-help" hidden style="font-size:12px; margin-top:8px;">Guarde agora sua chave de uso único. Uma nova geração substitui a anterior.</p>
+                <p id="prof-recovery-key-help" hidden style="font-size:12px; margin-top:8px;">Chave salva. A anterior deixou de funcionar.</p>
             </div>
 
         </div>
@@ -927,8 +934,8 @@
             <input type="tel" id="rec-cpf" placeholder="000.000.000-00" maxlength="14" oninput="mascaraCPF(this)">
         </div>
         <div class="input-group" style="text-align:left">
-            <label for="rec-recovery-key">CHAVE DE RECUPERAÇÃO</label>
-            <input type="password" id="rec-recovery-key" autocomplete="off" spellcheck="false" placeholder="Sua chave CHAVE-...">
+            <label for="rec-recovery-key">CHAVE DE SEGURANÇA</label>
+            <input type="password" id="rec-recovery-key" autocomplete="off" spellcheck="false" placeholder="Digite sua chave de segurança">
         </div>
         <button id="btn-recover-key" class="btn" type="button" onclick="recuperarComChave()">CRIAR NOVA SENHA</button>
         <p style="margin:14px 0; font-size:12px;">Sem chave? Confirme sua identidade com o suporte. Depois, digite o código recebido no campo Senha da tela de acesso.</p>
@@ -1814,7 +1821,7 @@ refreshListsOnly();
 <script src="maintenance-admin.js?v=1"></script>
 <script src="roster-policy.js?v=3"></script>
 <script src="offline-journal.js?v=1"></script>
-<script src="script.js?v=202"></script>
+<script src="script.js?v=203"></script>
 <script src="login-recovery-ui.js?v=5"></script>
 <script src="direct-timing.js?v=6"></script>
 

@@ -1,4 +1,4 @@
-"""Atualização exclusiva de issueAthleteTemporaryLogin do DH-Nordeste."""
+"""Atualização das duas funções de acesso do DH-Nordeste."""
 from hashlib import sha256
 from pathlib import Path
 from subprocess import run, PIPE, TimeoutExpired
@@ -11,15 +11,15 @@ import time
 
 PROJECT = 'fpc-per'
 REGION = 'us-central1'
-FUNCTIONS = ('issueAthleteTemporaryLogin',)
+FUNCTIONS = ('redeemAthleteTemporaryLogin','issueAthleteTemporaryLogin')
 SOURCE = Path(__file__).resolve().parent / 'account-recovery'
 EXPECTED = {
     'index.js': 'fe1890a49ea5806cce002b35a575cb8ec0f12c3a52624c7896c4959d91b26b53',
     'package.json': '09c045e8505aba78230f4b8638a52ccf2ec9fa5b639a788af4bd23ba83d4adca',
     'package-lock.json': 'f2ccdd3a0a17044d10e520b625706f59b78aac28883eafc1a47c104ef3dfb701',
-    'enrollment.js': '1cf2bc20ae3855a3345459b767184736723dc405e51bd5a7ba6db9f68ba4961e',
-    'temporary-login.js': '4316b1acac57dbb2b36acf9c356cc2c896cb31aba799e6b85956906c1e03f97a',
-    'athlete-season.js': '47bf735157e73c0c53c48ac273d520e609c6f156f8ce31d824f7f2f8fb5a3b62',
+    'enrollment.js': '7fbddac9524bc781ce7ac0aef02e1f4a8e743b1db863a6f72240b639b7c35e8d',
+    'temporary-login.js': '3b7f2767e29912823edc23b8dbeb6db05227c7f1e590c483c1ed296334a129ca',
+    'athlete-season.js': '3270792d7b80d002fad75a741a93c27fe5dba94e5a6a18bb4c50ff6868860bc4',
     'season-policy.js': '0eb9f92f70ba10b236b2f6f2655097ec61212b043426ca335c74b4e19fecc709',
 }
 ENV = ('DHND_RECOVERY_ADMIN_UID', 'DHND_RECOVERY_SERVICE_ACCOUNT', 'DHND_RECOVERY_DATABASE_URL')
@@ -56,11 +56,11 @@ def describe(name):
 def ready(name):
     # A consulta não inclui CPF, credencial ou código de acesso.
     req = Request('https://' + REGION + '-' + PROJECT + '.cloudfunctions.net/' + name,
-                  data=b'{"data":{"action":"athlete-season-ready"}}', headers={'Content-Type':'application/json'})
+                  data=b'{"data":{"action":"activation-ready"}}', headers={'Content-Type':'application/json'})
     try:
         with urlopen(req, timeout=15) as response:
             body = json.load(response)
-            return (body.get('result') or body.get('data') or {}).get('seasonAccess') == 1
+            return (body.get('result') or body.get('data') or {}).get('personal') == 1
     except (URLError, TimeoutError, ValueError):
         return False
 
@@ -92,7 +92,7 @@ def publish(directory):
 
 def main(args):
     if args not in ([], ['--aplicar']):
-        raise SystemExit('Use python3 publicar-atletas.py --aplicar para atualizar apenas a função dos atletas.')
+        raise SystemExit('Use python3 publicar-atletas.py --aplicar para atualizar as duas funções de acesso.')
     with TemporaryDirectory() as tmp:
         stage = Path(tmp)
         prepare(stage)

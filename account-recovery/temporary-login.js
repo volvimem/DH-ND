@@ -273,6 +273,49 @@ function createRecoveryHandlers({
         return account;
     }
 
+    async function prepareKey(db,cpf,uid,value) {
+        const key=typeof value==='string' ? value.trim().normalize('NFC') : '';
+        if (key.length<10 || key.length>80 || key.replace(/\D/g,'')===cpf || /^(.)\1+$/u.test(key) ||
+            /^(1234567890|0123456789|0987654321|9876543210|abcdefghij|12345678910)$/i.test(key))
+            throw new HttpsError('invalid-argument','Escolha outra chave.');
+        const salt=randomBytes(16).toString('hex');
+        const hash=await digestPin(key,salt);
+        return ()=>serviceCall('personal_key_save',()=>grantReference(db,cpf,true).set({
+            uid,format:'personal',salt,hash,attempts:0
+        }));
+    }
+
+    async function personalReset(db,cpf,code,adminUid) {
+        if (!cpf || code.length<10 || code.length>80) throw invalidCode();
+        const ref=grantReference(db,cpf,true);
+        const ticket=randomBytes(16).toString('hex');
+        const result=await updateGrant(ref,'personal_attempt',row=>{
+            if (row?.format!=='personal' || row.next>now()) return;
+            const attempts=(row.attempts||0)+1;
+            return {...row,ticket,attempts,next:now()+(attempts>=5 ? 900000 : 3000)};
+        });
+        const row=result.snapshot.val();
+        if (!result.committed || row?.ticket!==ticket) {
+            if (row?.format==='personal' && row.next>now()) throw pinCooldown();
+            throw invalidCode();
+        }
+        if (!equalDigest(row.hash,await digestPin(code.normalize('NFC'),row.salt))) throw invalidCode();
+        const email=cpf+'@dhpe.com.br';
+        const account=await findAuthUser('personal_account',()=>auth.getUserByEmail(email));
+        if (!account || account.uid!==row.uid || !await eligibleAthlete(db,account,cpf,adminUid,'personal',true))
+            throw invalidCode();
+        const link=await serviceCall('personal_link',()=>auth.generatePasswordResetLink(email));
+        const resetCode=await serviceCall('personal_parse',()=>extractResetCode(link));
+        const latest=await findAuthUser('personal_recheck',()=>auth.getUserByEmail(email));
+        if (latest?.uid!==row.uid || !isAthleteAccount(latest,adminUid)) throw invalidCode();
+        const done=await updateGrant(ref,'personal_confirm',current=>{
+            if (current?.ticket!==ticket || current.hash!==row.hash) return;
+            return {...current,attempts:0,next:now()+3000,confirmed:ticket};
+        });
+        if (!done.committed || done.snapshot.val()?.confirmed!==ticket) throw invalidCode();
+        return {uid:row.uid,resetCode};
+    }
+
     async function issueForSelf(request, action, adminUid) {
         if (!['recovery-key', 'registration-start', 'registration-status', 'registration-finish'].includes(action)) {
             throw new HttpsError('invalid-argument', 'Operação de recuperação inválida.');
@@ -287,6 +330,11 @@ function createRecoveryHandlers({
 
         if (action === 'recovery-key') {
             if (link !== 'linked') throw registrationDenied();
+            if (request.data.personalKey!=null) {
+                const save=await prepareKey(database,cpf,account.uid,request.data.personalKey);
+                await save();
+                return {saved:true};
+            }
             const code = 'CHAVE-' + randomBytes(16).toString('base64url');
             await serviceCall('self_recovery_key_write', () => grantReference(database, cpf, true).set({
                 uid: account.uid, codeDigest: digest(code),
@@ -325,7 +373,13 @@ function createRecoveryHandlers({
     async function issue(request) {
         const adminUid = configuredAdmin('issue_config');
         const action = request.data?.action;
-        if (action === 'activation-ready') return {activation:'v2'};
+        if (action === 'activation-ready') return {activation:'v2',personal:1};
+        if (action==='signup-personal') {
+            const cpf=normalizeCpf(request.data.cpf);
+            if (!request.auth?.uid || !cpf) throw invalidCode();
+            const db=await serviceCall('signup_db',getDatabase);
+            return enrollment.register(request,db,adminUid,cpf,uid=>prepareKey(db,cpf,uid,request.data.personalKey));
+        }
         if (action === 'athlete-season-ready') return {seasonAccess:1};
         if (action === 'activation-finish' || action === 'own-profile' || action === 'athlete-season') {
             if (!request.auth?.uid) throw invalidCode();
@@ -367,10 +421,16 @@ function createRecoveryHandlers({
     async function redeem(request) {
         if (request.data?.action === 'activation-ready') {
             configuredAdmin('redeem_config');
-            return {activation:'v2'};
+            return {activation:'v2',personal:1};
         }
         const cpf = normalizeCpf(request.data?.cpf);
         const code = typeof request.data?.code === 'string' ? request.data.code.trim() : '';
+        if (request.data?.action==='personal-reset') {
+            const db=await serviceCall('personal_db',getDatabase);
+            const row=cpf && (await serviceCall('personal_type',()=>grantReference(db,cpf,true).get())).val();
+            if (row?.format==='personal' || !/^CHAVE-[A-Za-z0-9_-]{22}$/.test(code))
+                return personalReset(db,cpf,code,configuredAdmin('personal_config'));
+        }
         if (cpf && /^ATIVAR-[A-Za-z0-9_-]{22}$/.test(code)) {
             const adminUid = configuredAdmin('activation_config');
             return enrollment.redeem(request, await serviceCall('activation_connect', getDatabase), adminUid, cpf, code);

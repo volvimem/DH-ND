@@ -2378,7 +2378,7 @@ if (cachedCodeToggle) cachedCodeToggle.hidden = true;
 
 // Verifica as duas funções sem enviar CPF, código ou token. Durante uma
 // atualização parcial, ninguém deve receber uma liberação que não possa usar.
-async function activationReady() {
+async function activationReady(personal=false) {
     if (!navigator.onLine || !auth || DB_KEY !== loginProfileRoot() || !maintenanceOnlineReady()) return false;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
@@ -2392,7 +2392,8 @@ async function activationReady() {
             });
             if (!response.ok) return false;
             const payload = await response.json();
-            return (payload?.result ?? payload?.data)?.activation;
+            const status=payload?.result ?? payload?.data;
+            return personal && status?.personal!==1 ? false : status?.activation;
         }));
         // O cliente mantém o formato anterior até a publicação das duas funções.
         if (ready.every(version => version === 'v2')) return 'v2';
@@ -2407,14 +2408,10 @@ window.abrirCadastro = async function(button) {
     button.disabled = true;
     button.textContent = 'VERIFICANDO CADASTRO…';
     try {
-        const available = await activationReady();
+        const available = await activationReady(true);
         if (!button.closest('.screen.active') || document.hidden) return;
         if (!available) return toast('CADASTRO TEMPORARIAMENTE INDISPONÍVEL. TENTE MAIS TARDE OU FALE COM O SUPORTE.', 'error');
-        const field = document.getElementById('cad-activation');
-        field.value = '';
-        field.inputMode = available === 'v2' ? 'numeric' : 'text';
-        field.maxLength = available === 'v2' ? 6 : 29;
-        field.placeholder = available === 'v2' ? 'Digite os 6 números' : 'Código enviado pelo Super ADM';
+        clearSignupSecrets();
         trocarTela('cadastro');
     } finally {
         button.disabled = false;
@@ -2520,7 +2517,7 @@ window.salvarNovaSenhaTemporaria = async function() {
             case 'auth/user-not-found':
                 clearTemporaryPasswordSetup();
                 mostrarLoginInicial();
-                toast('O ACESSO TEMPORÁRIO PERDEU A VALIDADE. PEÇA OUTRO CÓDIGO AO SUPORTE.', 'error');
+                toast('O ACESSO EXPIROU. TENTE NOVAMENTE EM ESQUECI MINHA SENHA.', 'error');
                 break;
             case 'auth/weak-password':
             case 'auth/password-does-not-meet-requirements':
@@ -2671,7 +2668,6 @@ function loginProfileRoot() {
 }
 
 let registrationAccountSaving = false;
-let registrationGrant = null;
 
 function matchesRegistrationSession(account, cpf) {
     const email = cpf + '@dhpe.com.br';
@@ -2708,8 +2704,7 @@ async function accountAction(account, data) {
 }
 
 function clearSignupSecrets() {
-    registrationGrant = null;
-    for (const id of ['cad-activation','cad-pass','cad-pass-confirm']) document.getElementById(id).value = '';
+    for (const id of ['cad-personal','cad-repeat','cad-pass','cad-pass-confirm']) document.getElementById(id).value = '';
 }
 
 window.voltarCadastro = function() {
@@ -2897,6 +2892,15 @@ window.fazerLogout = async function() {
     }
     mostrarLoginInicial();
 };
+function readPersonalKey(prefix,pass,cpf) {
+    const key=document.getElementById(prefix+'-personal').value.trim().normalize('NFC');
+    const repeat=document.getElementById(prefix+'-repeat').value.trim().normalize('NFC');
+    if (key!==repeat) return toast('AS CHAVES NÃO COINCIDEM.', 'error'), null;
+    if (key.length<10 || key.length>80 || key===pass.trim().normalize('NFC') || key.replace(/\D/g,'')===cpf ||
+        /^(.)\1+$/u.test(key) || /^(1234567890|0123456789|0987654321|9876543210|abcdefghij|12345678910)$/i.test(key))
+        return toast('USE DE 10 A 80 CARACTERES. EVITE A SENHA, O CPF E SEQUÊNCIAS SIMPLES.', 'error'), null;
+    return key;
+}
 window.cadastrar = async function() {
     if (registrationAccountSaving) return;
     if (!maintenanceAllowsApp()) return toast('CADASTROS PAUSADOS DURANTE A MANUTENÇÃO.', 'error');
@@ -2921,48 +2925,44 @@ window.cadastrar = async function() {
     if (!auth || DB_KEY !== loginProfileRoot() || !maintenanceOnlineReady()) {
         return toast('ENTRE ONLINE NA TEMPORADA ATUAL PARA CONCLUIR O CADASTRO.', 'error');
     }
-    const activation = document.getElementById('cad-activation');
-    const code = activation.value.trim();
-    if (!/^\d{6}$/.test(code) && !(activation.inputMode === 'text' && /^ATIVAR-[A-Za-z0-9_-]{22}$/.test(code))) {
-        return toast(activation.inputMode === 'numeric' ? 'DIGITE OS 6 NÚMEROS DO CÓDIGO DE LIBERAÇÃO.' : 'CONFIRA O CÓDIGO DE LIBERAÇÃO DO SUPER ADM.', 'error');
-    }
+    const personalKey=readPersonalKey('cad',pass,cpfClean);
+    if (!personalKey) return;
     const profile = {nome, tel, city, uf, gender, cat, nasc, cbc};
     const button = document.getElementById('btn-confirmar-cadastro');
     registrationAccountSaving = true;
     button.disabled = true;
-    let changed = false;
+    let created=false;
     try {
-        if (!registrationGrant || registrationGrant.cpf !== cpfClean || registrationGrant.code !== code ||
-            registrationGrant.fields !== JSON.stringify(profile) || registrationGrant.expires <= Date.now()) {
-            registrationGrant = null;
-            const grant = await requestTemporaryPasswordReset(cpfClean,code,{kind:'new',profile});
-            registrationGrant = {...grant,cpf:cpfClean,code,fields:JSON.stringify(profile),expires:Date.now()+5*60000};
+        const email=cpfClean+'@dhpe.com.br';
+        let user;
+        try {
+            ({user}=await auth.createUserWithEmailAndPassword(email,pass));
+        } catch (error) {
+            if (error.code!=='auth/email-already-in-use') throw error;
+            ({user}=await auth.signInWithEmailAndPassword(email,pass));
         }
-        const {resetCode,uid,receipt} = registrationGrant;
-        if (cleanCPF(document.getElementById('cad-cpf').value) !== cpfClean || !maintenanceAllowsApp()) return;
-        await auth.confirmPasswordReset(resetCode,pass);
-        changed = true;
+        if (!matchesRegistrationSession(user,cpfClean)) throw new Error('Sessão divergente');
+        const result=await accountAction(user,{action:'signup-personal',cpf:cpfClean,profile,personalKey});
+        if (result?.completed!==true) throw new Error('Cadastro pendente');
+        created=true;
         clearSignupSecrets();
-        const {user} = await auth.signInWithEmailAndPassword(cpfClean+'@dhpe.com.br',pass);
-        if (user.uid !== uid || !matchesRegistrationSession(user,cpfClean)) throw new Error('Sessão divergente');
         const remember = document.getElementById('login-remember')?.checked ?? false;
         for (const id of ['cad-nome','cad-cpf','cad-tel','cad-city','cad-cbc','cad-nasc','cad-cat-age','cad-cat-final']) {
             document.getElementById(id).value = '';
         }
-        await finishActivation(user,cpfClean,remember,receipt,profile);
+        if (!await finishLogin(cpfClean,remember)) mostrarLoginInicial();
+        if (!result.keySaved) toast('CADASTRO CONCLUÍDO. SALVE SUA CHAVE NO PERFIL.', 'error');
+        else toast('CADASTRO CONCLUÍDO. GUARDE SUA CHAVE DE SEGURANÇA.');
     } catch (error) {
-        if (changed) {
-            mostrarLoginInicial();
-            return toast('SENHA DEFINIDA. PEÇA AO SUPER ADM QUE CONFIRA A LIBERAÇÃO DO CADASTRO.', 'error');
-        }
+        if (created) return mostrarLoginInicial();
+        if (matchesRegistrationSession(auth.currentUser,cpfClean)) await auth.signOut().catch(()=>{});
         if (['auth/weak-password','auth/password-does-not-meet-requirements'].includes(error?.code)) {
             return toast('ESCOLHA UMA SENHA MAIS FORTE E CONFIRME DE NOVO.', 'error');
         }
         if (error?.code === 'functions/resource-exhausted') return toast('AGUARDE 45 SEGUNDOS ANTES DE TENTAR NOVAMENTE.', 'error');
         if (error?.code === 'functions/invalid-argument') return toast('CONFIRA NOME, WHATSAPP, CIDADE, DATA E CATEGORIA.', 'error');
-        if (['functions/permission-denied','auth/invalid-action-code','auth/expired-action-code'].includes(error?.code)) {
-            registrationGrant = null;
-            return toast('CONFIRA O CPF E A LIBERAÇÃO. SE EXPIROU, PEÇA OUTRA AO SUPER ADM.', 'error');
+        if (['functions/permission-denied','auth/wrong-password','auth/invalid-credential','auth/invalid-login-credentials'].includes(error?.code)) {
+            return toast('CPF INDISPONÍVEL. SE JÁ TEM CONTA, ENTRE OU USE ESQUECI MINHA SENHA.', 'error');
         }
         toast('NÃO FOI POSSÍVEL CONFIRMAR O CADASTRO. CONFIRA A INTERNET E TENTE NOVAMENTE.', 'error');
     } finally {
@@ -2990,16 +2990,17 @@ window.recuperarComChave = async function() {
     const code = input.value.trim();
     const button = document.getElementById('btn-recover-key');
     if (loginInProgress || button.disabled) return;
-    if (!/^\d{11}$/.test(cpf) || !/^CHAVE-[A-Za-z0-9_-]{22}$/.test(code)) {
-        return toast('CONFIRA O CPF E A CHAVE GERADA NO CADASTRO OU NO PERFIL.', 'error');
+    if (!/^\d{11}$/.test(cpf) || code.length<10 || code.length>80) {
+        return toast('CONFIRA O CPF E A CHAVE DE SEGURANÇA.', 'error');
     }
     button.disabled = true;
     try {
-        const data = await requestTemporaryPasswordReset(cpf, code);
+        const data = await requestTemporaryPasswordReset(cpf, code, {action:'personal-reset'});
         input.value = '';
         fecharModal('modal-recovery');
         openTemporaryPasswordSetup({cpf, remember:document.getElementById('login-remember').checked, resetCode:data.resetCode, uid:data.uid});
     } catch (error) {
+        if (error?.code==='functions/resource-exhausted') return toast('AGUARDE ALGUNS SEGUNDOS. APÓS 5 ERROS, AGUARDE 15 MINUTOS.', 'error');
         toast(error?.code === 'functions/permission-denied'
             ? 'CHAVE INVÁLIDA OU JÁ USADA. CONFIRA OS DADOS OU FALE COM O SUPORTE.'
             : 'NÃO FOI POSSÍVEL VALIDAR A CHAVE. VERIFIQUE A CONEXÃO.', 'error');
@@ -3194,6 +3195,7 @@ function getAuthenticatedProfileAccount(profile) {
 }
 
 function clearProfileRecoveryKey() {
+    for (const id of ['prof-personal','prof-repeat']) document.getElementById(id).value='';
     const pass = document.getElementById('prof-recovery-password');
     const display = document.getElementById('prof-recovery-key-display');
     const help = document.getElementById('prof-recovery-key-help');
@@ -3214,6 +3216,8 @@ window.gerarMinhaChaveRecuperacao = async function() {
     const button = document.getElementById('btn-create-recovery-key');
     if (button.disabled) return;
     if (!password.value) return toast('INFORME SUA SENHA ATUAL.', 'error');
+    const personalKey=readPersonalKey('prof',password.value,cleanCPF(profile.cpf));
+    if (!personalKey) return;
     button.disabled = true;
     display.textContent = '';
     help.hidden = true;
@@ -3222,16 +3226,15 @@ window.gerarMinhaChaveRecuperacao = async function() {
         await account.reauthenticateWithCredential(credential);
         await account.getIdToken(true);
         if (getAuthenticatedProfileAccount(loggedUser) !== account || currentTab !== 'profile') return;
-        const data = await accountAction(account,{action:'recovery-key', cpf:cleanCPF(profile.cpf)});
+        const data = await accountAction(account,{action:'recovery-key', personalKey, cpf:cleanCPF(profile.cpf)});
         if (getAuthenticatedProfileAccount(loggedUser) !== account || currentTab !== 'profile') return;
-        if (typeof data?.code !== 'string' || !/^CHAVE-[A-Za-z0-9_-]{22}$/.test(data.code)) throw new Error('Chave inválida');
-        display.textContent = data.code;
-        help.hidden = false;
-        password.value = '';
-        toast('CHAVE DE RECUPERAÇÃO GERADA. GUARDE-A EM LOCAL SEGURO.');
+        if (!data?.saved) throw new Error('Chave não confirmada');
+        clearProfileRecoveryKey();
+        help.hidden=false;
+        toast('CHAVE DE SEGURANÇA SALVA.');
     } catch (error) {
         const wrongPassword = ['auth/wrong-password','auth/invalid-credential','auth/invalid-login-credentials'].includes(error?.code);
-        toast(wrongPassword ? 'SENHA ATUAL INCORRETA.' : 'NÃO FOI POSSÍVEL GERAR A CHAVE. ENTRE NOVAMENTE E TENTE OUTRA VEZ.', 'error');
+        toast(wrongPassword ? 'SENHA ATUAL INCORRETA.' : 'NÃO FOI POSSÍVEL SALVAR A CHAVE. ENTRE NOVAMENTE E TENTE OUTRA VEZ.', 'error');
     } finally {
         button.disabled = false;
     }
@@ -5201,7 +5204,8 @@ if (inscricoesEncerradas) {
     extraBtnHtml = "";
 }
 
-let imgHtml = e.img ? `<img src="${e.img}" class="evt-img-standard">` : `<div class="evt-img-placeholder">SEM FOTO</div>`; let html = `${getBadgeHtml(e)}${imgHtml}<div class="event-body">`;
+const imgHtml = '<div class="evt-img-placeholder" data-cover>SEM FOTO</div>';
+            let html = `${getBadgeHtml(e)}${imgHtml}<div class="event-body">`;
             let wppBtn = e.wpp ? `<button onclick="openWhatsApp('${e.wpp}', 'Dúvida ${e.t}')" style="border:none; background:none; color:#25D366; font-size:18px; cursor:pointer;"><i class="fab fa-whatsapp"></i></button>` : '';
             const mapsLink = getEventMapsLink(e);
             const eventLinks = mapsLink || wppBtn ? `<div style="display:flex; align-items:center; gap:12px; flex-shrink:0; margin-left:8px;">${mapsLink}${wppBtn}</div>` : '';
@@ -5244,6 +5248,8 @@ let imgHtml = e.img ? `<img src="${e.img}" class="evt-img-standard">` : `<div cl
         if (h) { hD.innerHTML = `<div class="highlight-event">${renderEvtCard(h, true)}</div>`;
         oD.innerHTML = activeEvents.filter(e => e.id !== h.id).map(e => `<div class="event-card">${renderEvtCard(e, false)}</div>`).join('');
         } else { hD.innerHTML = '<div style="text-align:center; padding:20px; color:#666">Sem eventos abertos.</div>'; oD.innerHTML = ''; }
+        const slots=[...hD.querySelectorAll('[data-cover]'),...oD.querySelectorAll('[data-cover]')];
+        slots.forEach((slot,index)=>loadEventCover(slot,activeEvents[index]));
     } else if (t === 'tempos') {
          const listDiv = document.getElementById('list-'+t);
          if(listDiv) {
@@ -11298,4 +11304,19 @@ for (const action of [
         }
         return handler.apply(this,args);
     };
+}
+
+function loadEventCover(slot,event) {
+    if (!event) return;
+    const sources=[...new Set([event.img,...Object.values(event.gallery||{})].filter(x=>typeof x==='string' && x))];
+    if (!sources.length) return;
+    const photo=new Image();
+    photo.className='evt-img-standard';
+    photo.alt='Capa de '+event.t;
+    photo.onerror=()=>{
+        if (sources.length) photo.src=sources.shift();
+        else { slot.textContent='FOTO INDISPONÍVEL'; photo.replaceWith(slot); }
+    };
+    slot.replaceWith(photo);
+    photo.src=sources.shift();
 }

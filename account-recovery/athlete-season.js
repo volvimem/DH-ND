@@ -26,7 +26,10 @@ function imageURL(value,id) {
         if (url.origin !== 'https://firebasestorage.googleapis.com' || url.username || url.password ||
             !url.pathname.startsWith(prefix)) return '';
         const path=decodeURIComponent(url.pathname.slice(prefix.length));
-        return path.startsWith('eventos/'+id+'/') && !path.includes('..') ? url.href : '';
+        const legacy = path === 'capa_'+id+'.jpg' ||
+            (path.startsWith('galeria_'+id+'_') && /^galeria_\d+_\d+_\d+\.jpg$/.test(path));
+        const current = path.startsWith('eventos/'+id+'/') && !path.includes('..');
+        return legacy || current ? url.href : '';
     } catch (_) { return ''; }
 }
 

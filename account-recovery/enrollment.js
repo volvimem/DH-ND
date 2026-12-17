@@ -236,6 +236,27 @@ function createEnrollment({auth, now, HttpsError, serviceCall, findAuthUser, isA
         await serviceCall('activation_close',()=>reference.transaction(current=>current?.nonce===nonce ? null : undefined,undefined,false));
         return {completed:true};
     }
-    return {approve,redeem,self};
+    // Nunca vincular uma ficha antiga a partir de CPF e chave escolhida no cadastro.
+    async function register(request,db,adminUid,cpf,makeKey) {
+        const fields=registrationFields(request.data.profile);
+        if (!validCpf(cpf) || !fields) throw new HttpsError('invalid-argument','Confira o cadastro.');
+        await ensureOnline(db);
+        const account=await authenticatedAthlete(request,cpf,adminUid,true);
+        const uid=account.uid;
+        if (!validAccount(account,cpf,adminUid) || request.auth.token.firebase?.sign_in_provider!=='password' ||
+            locate(await usersAt(db),cpf,uid).kind!=='new') throw denied();
+        const saveKey=await makeKey(uid);
+        const users=db.ref(USERS);
+        const key=users.push().key;
+        const record={...fields,uid,cpf:formatCpf(cpf),role:'USER',team:'',idReleased:false,filiadoPE:false};
+        const result=await serviceCall('signup',()=>users.transaction(rows=>{
+            if (rows?.[key] || locate(rows,cpf,uid).kind!=='new') return;
+            return {...rows,[key]:record};
+        },undefined,false));
+        if (!result.committed || result.snapshot.child(key).val()?.uid!==uid) throw denied();
+        try { await saveKey(); } catch (_) { return {completed:true,keySaved:false}; }
+        return {completed:true,keySaved:true};
+    }
+    return {approve,redeem,self,register};
 }
 module.exports={createEnrollment,cpfOf,athleteRow,locate,validCpf};
