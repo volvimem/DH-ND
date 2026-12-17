@@ -402,20 +402,18 @@
             </div>
 
             <div style="background:white; padding:15px; border-radius:10px; margin:0 15px 20px 15px; border:1px dashed #ccc;">
-                <b style="font-size:12px; color:var(--pe-blue);">CHAVE PARA RECUPERAR MINHA SENHA</b>
-                <p style="margin:8px 0; font-size:12px;">Guarde sua chave individual em local seguro. Ela permite criar outra senha em Esqueci minha senha.</p>
-                <div class="input-group">
-                    <input id="prof-recovery-password" type="password" autocomplete="current-password" aria-label="Senha atual para gerar a chave" placeholder="Confirme sua senha atual">
+                <label for="prof-personal" style="font-size:13px;color:var(--pe-blue);font-weight:800">MINHA CHAVE DE RECUPERAÇÃO</label>
+                <p id="prof-recovery-key-help" role="status" style="font-size:13px;margin:8px 0;line-height:1.4"></p>
+                <div id="prof-key-unlock" hidden>
+                    <input id="prof-recovery-password" type="password" autocomplete="current-password" placeholder="Senha atual" aria-label="Senha atual">
+                    <button type="button" class="btn" id="prof-unlock" onclick="loadMyRecoveryKey(true)">CONFIRMAR SENHA</button>
                 </div>
-                <div class="input-group"><label for="prof-personal">CRIE SUA CHAVE DE SEGURANÇA</label>
-                <input id="prof-personal" type="password" autocomplete="off" maxlength="80" placeholder="Nome, números ou frase" spellcheck="false">
-                <p style="margin:8px 0;font-size:13px;color:#334155">Use de 10 a 80 caracteres. Evite dados fáceis de adivinhar. Escolha uma chave diferente da senha e guarde em local seguro.</p>
-                <label for="prof-repeat">CONFIRME A CHAVE</label>
-                <input id="prof-repeat" type="password" autocomplete="off" maxlength="80" spellcheck="false">
-            </div>
-                <button type="button" id="btn-create-recovery-key" class="btn" onclick="gerarMinhaChaveRecuperacao()">SALVAR CHAVE DE SEGURANÇA</button>
-                <div id="prof-recovery-key-display" aria-live="polite" style="margin-top:12px; overflow-wrap:anywhere; user-select:all; font-family:monospace; font-weight:700;"></div>
-                <p id="prof-recovery-key-help" hidden style="font-size:12px; margin-top:8px;">Chave salva. A anterior deixou de funcionar.</p>
+                <div id="prof-key-editor" hidden>
+                    <input id="prof-personal" type="text" maxlength="80" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" style="text-transform:none;font-size:16px" placeholder="Nome, números ou frase">
+                    <small style="display:block;margin:6px 0 10px">10 a 80 caracteres. Use uma chave diferente da senha.</small>
+                    <button type="button" class="btn" id="btn-create-recovery-key" onclick="gerarMinhaChaveRecuperacao()">SALVAR CHAVE</button>
+                </div>
+                <button type="button" id="prof-key-retry" hidden onclick="loadMyRecoveryKey()" style="padding:10px;color:var(--pe-blue)">VER MINHA CHAVE</button>
             </div>
 
         </div>
@@ -1821,7 +1819,7 @@ refreshListsOnly();
 <script src="maintenance-admin.js?v=1"></script>
 <script src="roster-policy.js?v=3"></script>
 <script src="offline-journal.js?v=1"></script>
-<script src="script.js?v=203"></script>
+<script src="script.js?v=204"></script>
 <script src="login-recovery-ui.js?v=5"></script>
 <script src="direct-timing.js?v=6"></script>
 

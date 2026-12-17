@@ -592,7 +592,7 @@ function setupAutoSave() {
     const elements = document.querySelectorAll('input:not([type="password"]):not([type="file"]), select, textarea');
     elements.forEach(el => {
         if(!el.id) return;
-        const ignoreList = ['login-cpf', 'login-pass', 'rec-cpf', 'adm-incomplete-cpf', 'cad-nome', 'cad-cpf', 'cad-tel', 'cad-city', 'cad-uf', 'cad-gender', 'cad-nasc', 'cad-cat-override', 'cad-sec-a', 'cad-pass', 'adm-pass-check', 'prof-current-pass', 'prof-new-pass', 'backup-input-file', 'adm-res-idx-edit', 'adm-res-id', 'adm-evt-id-edit', 'adm-org-selected-cpf', 'super-edit-old-cpf', 'adm-edit-user-search', 'adm-cfg-search', 'adm-org-search', 'cad-cbc', 'prof-edit-cbc', 'super-edit-cbc'];
+        const ignoreList = ['prof-personal','login-cpf', 'login-pass', 'rec-cpf', 'adm-incomplete-cpf', 'cad-nome', 'cad-cpf', 'cad-tel', 'cad-city', 'cad-uf', 'cad-gender', 'cad-nasc', 'cad-cat-override', 'cad-sec-a', 'cad-pass', 'adm-pass-check', 'prof-current-pass', 'prof-new-pass', 'backup-input-file', 'adm-res-idx-edit', 'adm-res-id', 'adm-evt-id-edit', 'adm-org-selected-cpf', 'super-edit-old-cpf', 'adm-edit-user-search', 'adm-cfg-search', 'adm-org-search', 'cad-cbc', 'prof-edit-cbc', 'super-edit-cbc'];
         if(ignoreList.includes(el.id) || el.id === 'adm-cfg-rerun-pass' || el.id === 'login-code' || el.id.startsWith('adm-registration-')) return;
         const savedVal = localStorage.getItem('autosave_' + el.id);
         if(savedVal !== null) { if(el.type === 'checkbox') el.checked = (savedVal === 'true'); else el.value = savedVal; }
@@ -1705,6 +1705,7 @@ document.addEventListener('visibilitychange', () => {
 });
 if (database) startDatabaseSync();
 if (auth) auth.onAuthStateChanged(account => {
+    if (currentTab==='profile') clearProfileRecoveryKey();
     setMasterPasswordVisible(false);
     if (verifiedLoginIdentity?.serverAdmin && (account?.uid !== verifiedLoginIdentity.uid ||
         account.email?.toLowerCase() !== verifiedLoginIdentity.cpf + '@dhpe.com.br')) {
@@ -2859,6 +2860,7 @@ if (!isRestoring) toast("BEM-VINDO DE VOLTA!");
 initApp(isRestoring);
 }
 window.fazerLogout = async function() {
+    clearProfileRecoveryKey();
     try {
         if (auth) await auth.signOut();
     } catch (_) {
@@ -3143,7 +3145,7 @@ if (t !== 'adm') setMasterPasswordVisible(false);
 if (['calendar','tempos','ranking','profile'].includes(t)) refreshAthleteCalendarIfNeeded();
 try { localStorage.setItem(LAST_TAB_KEY, t); } catch (_) {} document.querySelectorAll('.bar-item').forEach(b => b.classList.remove('active')); if(document.getElementById('btn-'+t)) document.getElementById('btn-'+t).classList.add('active');
 document.querySelectorAll('.c-sec').forEach(e => { e.style.display='none'; e.classList.remove('active'); }); const activeSec = document.getElementById('cont-'+t); if(activeSec) { activeSec.style.display='block'; activeSec.classList.add('active');
-} if(t === 'tempos' || t === 'ranking') populatePublicFilters(t); if(t === 'profile') { updateCardLive(); loadProfileData(); } if(t === 'adm') tryOpenAdmin(true);
+} if(t === 'tempos' || t === 'ranking') populatePublicFilters(t); if(t === 'profile') { updateCardLive(); loadProfileData(); loadMyRecoveryKey(); } if(t === 'adm') tryOpenAdmin(true);
 else renderContent(t); }
 
 window.abrirDHClub = function() {
@@ -3194,49 +3196,94 @@ function getAuthenticatedProfileAccount(profile) {
     return account;
 }
 
-function clearProfileRecoveryKey() {
-    for (const id of ['prof-personal','prof-repeat']) document.getElementById(id).value='';
-    const pass = document.getElementById('prof-recovery-password');
-    const display = document.getElementById('prof-recovery-key-display');
-    const help = document.getElementById('prof-recovery-key-help');
-    if (pass) pass.value = '';
-    if (display) display.textContent = '';
-    if (help) help.hidden = true;
+var recoveryGeneration=0, recoveryTimeout;
+function keyElement(id) { return document.getElementById('prof-'+id); }
+function keyMode(mode,message) {
+    keyElement('key-editor').hidden=mode!=='edit';
+    keyElement('key-unlock').hidden=mode!=='unlock';
+    keyElement('key-retry').hidden=mode!=='retry';
+    keyElement('recovery-key-help').textContent=message;
 }
-
-window.gerarMinhaChaveRecuperacao = async function() {
-    const profile = loggedUser;
-    const account = getAuthenticatedProfileAccount(profile);
-    if (!account || isSuperAdmin(profile) || profile.role === 'ADMIN' || profile.role === 'ORGANIZER') {
-        return toast('A RECUPERAÇÃO POR CHAVE ESTÁ DISPONÍVEL PARA ATLETAS AUTENTICADOS.', 'error');
-    }
-    const password = document.getElementById('prof-recovery-password');
-    const display = document.getElementById('prof-recovery-key-display');
-    const help = document.getElementById('prof-recovery-key-help');
-    const button = document.getElementById('btn-create-recovery-key');
-    if (button.disabled) return;
-    if (!password.value) return toast('INFORME SUA SENHA ATUAL.', 'error');
-    const personalKey=readPersonalKey('prof',password.value,cleanCPF(profile.cpf));
-    if (!personalKey) return;
-    button.disabled = true;
-    display.textContent = '';
-    help.hidden = true;
+function clearProfileRecoveryKey() {
+    recoveryGeneration=(recoveryGeneration||0)+1;
+    clearTimeout(recoveryTimeout);
+    keyElement('personal').value='';
+    keyElement('recovery-password').value='';
+    keyElement('unlock').disabled=false;
+    keyElement('personal').disabled=false;
+    document.getElementById('btn-create-recovery-key').disabled=false;
+    keyMode('retry','');
+}
+function keySession(account,n) {
+    return n===recoveryGeneration && !document.hidden && currentTab==='profile' &&
+        loggedUser && getAuthenticatedProfileAccount(loggedUser)===account;
+}
+function showKeyEditor(key,message) {
+    keyElement('personal').value=key;
+    keyMode('edit',message);
+    clearTimeout(recoveryTimeout);
+    recoveryTimeout=setTimeout(clearProfileRecoveryKey,120000);
+}
+window.addEventListener('pagehide',clearProfileRecoveryKey);
+document.addEventListener('visibilitychange',()=>{ if(document.hidden) clearProfileRecoveryKey(); });
+async function loadMyRecoveryKey(unlock=false) {
+    const password=unlock ? keyElement('recovery-password').value : '';
+    clearProfileRecoveryKey();
+    const n=recoveryGeneration;
+    const account=loggedUser && getAuthenticatedProfileAccount(loggedUser);
+    if (!account || isSuperAdmin(loggedUser) || ['ADMIN','ORGANIZER'].includes(loggedUser.role))
+        return keyMode('none','Disponível para atletas autenticados.');
+    if (!keySession(account,n)) return;
+    if (!maintenanceOnlineReady()) return keyMode('retry','Conecte-se à internet para consultar a chave.');
+    keyMode('wait','Consultando sua chave…');
     try {
-        const credential = firebase.auth.EmailAuthProvider.credential(account.email, password.value.padEnd(6, '0'));
-        await account.reauthenticateWithCredential(credential);
-        await account.getIdToken(true);
-        if (getAuthenticatedProfileAccount(loggedUser) !== account || currentTab !== 'profile') return;
-        const data = await accountAction(account,{action:'recovery-key', personalKey, cpf:cleanCPF(profile.cpf)});
-        if (getAuthenticatedProfileAccount(loggedUser) !== account || currentTab !== 'profile') return;
-        if (!data?.saved) throw new Error('Chave não confirmada');
+        if (unlock) {
+            if (!password) return keyMode('unlock','Informe a senha atual.');
+            await account.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(account.email,password));
+            if (!keySession(account,n)) return;
+        }
+        const data=await accountAction(account,{action:'profile-key',cpf:cleanCPF(loggedUser.cpf)});
+        if (!keySession(account,n)) return;
+        if (data?.state==='ready' && typeof data.key==='string')
+            return showKeyEditor(data.key,'Para trocar, edite a chave e toque em Salvar chave.');
+        if (data?.state==='legacy')
+            return showKeyEditor('','Sua chave continua válida. Para exibi-la, salve a mesma chave ou escolha outra.');
+        if (data?.state==='empty') return showKeyEditor('','Escolha uma chave para usar em Esqueci minha senha.');
+        throw new Error();
+    } catch(error) {
+        if (!keySession(account,n)) return;
+        if (error.code==='functions/permission-denied' || error.code?.startsWith('auth/'))
+            return keyMode('unlock',unlock?'Não foi possível confirmar. Confira sua senha.':'Confirme sua senha para ver ou trocar a chave.');
+        keyMode('retry','Não foi possível consultar sua chave. Tente novamente.');
+    }
+}
+window.gerarMinhaChaveRecuperacao = async function() {
+    const account=loggedUser && getAuthenticatedProfileAccount(loggedUser);
+    const n=recoveryGeneration;
+    const button=document.getElementById('btn-create-recovery-key');
+    const field=keyElement('personal');
+    if (!account || !keySession(account,n) || button.disabled || keyElement('key-editor').hidden) return;
+    const personalKey=field.value.trim().normalize('NFC');
+    if (personalKey.length<10 || personalKey.length>80) return keyMode('edit','Use de 10 a 80 caracteres.');
+    button.disabled=field.disabled=true;
+    const cpf=cleanCPF(loggedUser.cpf);
+    keyMode('edit','Salvando…');
+    try {
+        const saved=await accountAction(account,{action:'recovery-key',cpf,personalKey});
+        if (!keySession(account,n)) return;
+        if (!saved?.saved) throw new Error();
+        const verified=await accountAction(account,{action:'profile-key',cpf});
+        if (!keySession(account,n)) return;
+        if (verified?.key!==personalKey) throw new Error();
+        showKeyEditor(verified.key,'Chave salva. Use-a com seu CPF em Esqueci minha senha.');
+    } catch(error) {
+        if (!keySession(account,n)) return;
+        if (error.code==='functions/invalid-argument') return keyMode('edit','Evite CPF, repetições e sequências simples.');
         clearProfileRecoveryKey();
-        help.hidden=false;
-        toast('CHAVE DE SEGURANÇA SALVA.');
-    } catch (error) {
-        const wrongPassword = ['auth/wrong-password','auth/invalid-credential','auth/invalid-login-credentials'].includes(error?.code);
-        toast(wrongPassword ? 'SENHA ATUAL INCORRETA.' : 'NÃO FOI POSSÍVEL SALVAR A CHAVE. ENTRE NOVAMENTE E TENTE OUTRA VEZ.', 'error');
+        if (error.code==='functions/permission-denied') return keyMode('unlock','Sessão expirada. Confirme a senha e confira sua chave.');
+        keyMode('retry','Não foi possível confirmar. Consulte a chave antes de tentar novamente.');
     } finally {
-        button.disabled = false;
+        if (keySession(account,n)) button.disabled=field.disabled=false;
     }
 };
 

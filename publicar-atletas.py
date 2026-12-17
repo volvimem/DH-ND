@@ -1,4 +1,4 @@
-"""Atualização das duas funções de acesso do DH-Nordeste."""
+"""Atualização da chave pessoal do DH-Nordeste."""
 from hashlib import sha256
 from pathlib import Path
 from subprocess import run, PIPE, TimeoutExpired
@@ -11,14 +11,14 @@ import time
 
 PROJECT = 'fpc-per'
 REGION = 'us-central1'
-FUNCTIONS = ('redeemAthleteTemporaryLogin','issueAthleteTemporaryLogin')
+FUNCTIONS = ('issueAthleteTemporaryLogin',)
 SOURCE = Path(__file__).resolve().parent / 'account-recovery'
 EXPECTED = {
     'index.js': 'fe1890a49ea5806cce002b35a575cb8ec0f12c3a52624c7896c4959d91b26b53',
     'package.json': '09c045e8505aba78230f4b8638a52ccf2ec9fa5b639a788af4bd23ba83d4adca',
     'package-lock.json': 'f2ccdd3a0a17044d10e520b625706f59b78aac28883eafc1a47c104ef3dfb701',
     'enrollment.js': '7fbddac9524bc781ce7ac0aef02e1f4a8e743b1db863a6f72240b639b7c35e8d',
-    'temporary-login.js': '3b7f2767e29912823edc23b8dbeb6db05227c7f1e590c483c1ed296334a129ca',
+    'temporary-login.js': 'c6c0eac147c71a8f61017e39441425a06fbf4ef4e6d950af00628c72b737ef1f',
     'athlete-season.js': '3270792d7b80d002fad75a741a93c27fe5dba94e5a6a18bb4c50ff6868860bc4',
     'season-policy.js': '0eb9f92f70ba10b236b2f6f2655097ec61212b043426ca335c74b4e19fecc709',
 }
@@ -60,12 +60,31 @@ def ready(name):
     try:
         with urlopen(req, timeout=15) as response:
             body = json.load(response)
-            return (body.get('result') or body.get('data') or {}).get('personal') == 1
+            return (body.get('result') or body.get('data') or {}).get('profileKey') == 1
     except (URLError, TimeoutError, ValueError):
         return False
 
+SECRET='dhnd-profile-key-v1'
+def setup_key(identity):
+    import secrets
+    def command(*parts,data=None):
+        response=run(['gcloud',*parts,'--project='+PROJECT,'--quiet'],input=data,stdout=PIPE,stderr=PIPE,timeout=180)
+        if response.returncode:
+            raise SystemExit('Confira Secret Manager e as permissões para '+parts[0]+' '+parts[1]+'. Nenhum segredo foi exibido.')
+        return response.stdout
+    found=command('secrets','list','--filter=name:'+SECRET,'--format=value(name)')
+    if SECRET not in [v.split('/')[-1] for v in found.decode().splitlines()]:
+        command('secrets','create',SECRET,'--replication-policy=automatic','--labels=dhnd=perfil-v1','--data-file=-',data=secrets.token_hex(32).encode())
+    metadata=json.loads(command('secrets','describe',SECRET,'--format=json'))
+    if metadata.get('labels',{}).get('dhnd')!='perfil-v1':
+        raise SystemExit('Nome de segredo já usado. Revisar sem substituir.')
+    if command('secrets','versions','describe','1','--secret='+SECRET,'--format=value(state)').strip()!=b'ENABLED':
+        raise SystemExit('A primeira versão do segredo não está ativa.')
+    command('secrets','add-iam-policy-binding',SECRET,'--member=serviceAccount:'+identity,'--role=roles/secretmanager.secretAccessor','--condition=None','--format=none')
+
 def publish(directory):
     before = {name:describe(name) for name in FUNCTIONS}
+    setup_key(before[FUNCTIONS[0]][0][1])
     for name in FUNCTIONS:
         print('Revisão anterior de', name, before[name][2] or before[name][1], flush=True)
     for name in FUNCTIONS:
@@ -73,8 +92,8 @@ def publish(directory):
             raise SystemExit('Outra atualização em andamento. Confira a revisão da função.')
         print('Atualizando', name, 'no projeto', PROJECT, flush=True)
         command = ['gcloud','functions','deploy',name,'--gen2','--source='+str(directory),
-                   '--format=none'] + BASE
-        # Não definir variáveis, conta de execução, permissões, gatilhos nem regras.
+                   '--update-secrets=DHND_PROFILE_KEY_V1='+SECRET+':1','--format=none'] + BASE
+        # Somente o segredo dedicado é adicionado à configuração da função.
         result = run(command, stderr=PIPE, stdout=PIPE, timeout=1500)
         if result.returncode:
             raise SystemExit('Não foi possível publicar ' + name + '. Confira a revisão e o Cloud Build no console.')
@@ -92,7 +111,7 @@ def publish(directory):
 
 def main(args):
     if args not in ([], ['--aplicar']):
-        raise SystemExit('Use python3 publicar-atletas.py --aplicar para atualizar as duas funções de acesso.')
+        raise SystemExit('Use python3 publicar-atletas.py --aplicar para atualizar a função do perfil.')
     with TemporaryDirectory() as tmp:
         stage = Path(tmp)
         prepare(stage)

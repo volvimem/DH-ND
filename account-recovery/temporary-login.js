@@ -1,5 +1,25 @@
 const {createEnrollment, locate} = require('./enrollment');
 const {createHash, randomBytes, randomInt, scrypt, timingSafeEqual} = require('node:crypto');
+const {createCipheriv,createDecipheriv}=require('node:crypto');
+function vaultKey() {
+    const secret=process.env.DHND_PROFILE_KEY_V1;
+    if (!/^[0-9a-f]{64}$/.test(secret || '')) throw new Error('Configuração da chave indisponível');
+    return Buffer.from(secret,'hex');
+}
+function sealKey(key,uid,cpf,salt) {
+    const iv=randomBytes(12);
+    const cipher=createCipheriv('aes-256-gcm',vaultKey(),iv);
+    cipher.setAAD(Buffer.from(JSON.stringify([1,uid,cpf,salt])));
+    const body=Buffer.concat([cipher.update(key,'utf8'),cipher.final()]);
+    return Buffer.concat([iv,cipher.getAuthTag(),body]).toString('base64');
+}
+function openKey(row,uid,cpf) {
+    const bytes=Buffer.from(row.sealedV1,'base64');
+    const decipher=createDecipheriv('aes-256-gcm',vaultKey(),bytes.subarray(0,12));
+    decipher.setAAD(Buffer.from(JSON.stringify([1,uid,cpf,row.salt])));
+    decipher.setAuthTag(bytes.subarray(12,28));
+    return Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString('utf8');
+}
 const {promisify} = require('node:util');
 
 const GRANTS = 'dhnd_auth_recovery_v1';
@@ -280,8 +300,9 @@ function createRecoveryHandlers({
             throw new HttpsError('invalid-argument','Escolha outra chave.');
         const salt=randomBytes(16).toString('hex');
         const hash=await digestPin(key,salt);
+        const sealedV1=await serviceCall('key_seal',()=>sealKey(key,uid,cpf,salt));
         return ()=>serviceCall('personal_key_save',()=>grantReference(db,cpf,true).set({
-            uid,format:'personal',salt,hash,attempts:0
+            uid,format:'personal',salt,hash,sealedV1,attempts:0
         }));
     }
 
@@ -317,17 +338,28 @@ function createRecoveryHandlers({
     }
 
     async function issueForSelf(request, action, adminUid) {
-        if (!['recovery-key', 'registration-start', 'registration-status', 'registration-finish'].includes(action)) {
+        if (!['profile-key','recovery-key', 'registration-start', 'registration-status', 'registration-finish'].includes(action)) {
             throw new HttpsError('invalid-argument', 'Operação de recuperação inválida.');
         }
         const cpf = normalizeCpf(request.data?.cpf);
         if (!cpf) throw new HttpsError('invalid-argument', 'Informe um CPF com 11 dígitos.');
-        const needsRecentAuth = action === 'recovery-key' || action === 'registration-start';
+        const needsRecentAuth = action === 'profile-key' || action === 'recovery-key' || action === 'registration-start';
         const account = await authenticatedAthlete(request, cpf, adminUid, needsRecentAuth);
         const database = await serviceCall('self_database_connect', getDatabase);
         const link = await rosterLink(database, account, cpf, 'self_roster_read');
         const cpfDigest = digest(cpf);
 
+        if (action==='profile-key') {
+            if (link!=='linked' || request.auth.token.firebase?.sign_in_provider!=='password') throw registrationDenied();
+            const ref=grantReference(database,cpf,true);
+            const row=(await serviceCall('key_read',()=>ref.get())).val();
+            if (!row?.uid) return {state:'empty'};
+            if (row.uid!==account.uid) throw registrationDenied();
+            if (!row.sealedV1) return {state:'legacy'};
+            const key=await serviceCall('key_open',()=>openKey(row,account.uid,cpf));
+            if (!equalDigest(row.hash,await digestPin(key,row.salt))) throw registrationDenied();
+            return {state:'ready',key};
+        }
         if (action === 'recovery-key') {
             if (link !== 'linked') throw registrationDenied();
             if (request.data.personalKey!=null) {
@@ -373,7 +405,7 @@ function createRecoveryHandlers({
     async function issue(request) {
         const adminUid = configuredAdmin('issue_config');
         const action = request.data?.action;
-        if (action === 'activation-ready') return {activation:'v2',personal:1};
+        if (action === 'activation-ready') return {activation:'v2',personal:1,profileKey:/^[a-f0-9]{64}$/.test(process.env.DHND_PROFILE_KEY_V1||'')?1:0};
         if (action==='signup-personal') {
             const cpf=normalizeCpf(request.data.cpf);
             if (!request.auth?.uid || !cpf) throw invalidCode();
