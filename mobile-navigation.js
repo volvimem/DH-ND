@@ -70,15 +70,29 @@
         }
     }
 
-    function startEditing(event) {
-        if (acceptsTyping(event.target)) root.setAttribute('data-mobile-editing', '');
+    let focusTimer;
+    function settleKeyboard() {
+        measureKeyboard();
+        if (!keyboardOpened && !(keyboard?.boundingRect.height > 0) && restingHeight - visibleHeight() < 60) {
+            root.removeAttribute('data-mobile-editing');
+        }
     }
+    function startEditing(event) {
+        if (!acceptsTyping(event.target)) return;
+        root.setAttribute('data-mobile-editing', '');
+        clearTimeout(focusTimer);
+        focusTimer = setTimeout(settleKeyboard, 550);
+    }
+    // Arrastar sobre um campo para rolar o perfil não abre o teclado.
     document.addEventListener('focusin', startEditing);
-    document.addEventListener('pointerdown', startEditing);
+    document.addEventListener('pointercancel', () => requestAnimationFrame(measureKeyboard));
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) requestAnimationFrame(settleKeyboard);
+    });
     document.addEventListener('focusout', () => requestAnimationFrame(measureKeyboard));
     window.addEventListener('resize', measureKeyboard);
     viewport?.addEventListener('resize', measureKeyboard);
     keyboard?.addEventListener('geometrychange', measureKeyboard);
-    window.addEventListener('pageshow', measureKeyboard);
-    if (acceptsTyping(document.activeElement)) root.setAttribute('data-mobile-editing', '');
+    window.addEventListener('pageshow', settleKeyboard);
+    if (acceptsTyping(document.activeElement)) startEditing({target:document.activeElement});
 })();

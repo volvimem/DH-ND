@@ -35,7 +35,7 @@
     
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="style.css?v=170">
-    <script defer src="mobile-navigation.js?v=3"></script>
+    <script defer src="mobile-navigation.js?v=4"></script>
     <link rel="stylesheet" href="direct-timing.css?v=5">
 </head>
 <body>
@@ -183,7 +183,7 @@
                  <a href="#" id="btn-support-header" class="header-support-btn" onclick="updateSupportLink()"><i class="fab fa-whatsapp"></i> SUPORTE</a>
                  
                  <div class="version-badge" style="padding: 2px 10px;">
-                    <select id="season-selector" class="season-selector-ui" onchange="changeSeason(this.value)">
+                    <select autocomplete="off" id="season-selector" class="season-selector-ui" onchange="changeSeason(this.value)">
                     </select>
                     <span id="app-release-label" style="display:block;text-align:center;font-size:9px;font-weight:600;color:#334155;letter-spacing:0;line-height:1.1;">VERSÃO 0.1.27</span>
                  </div>
@@ -328,7 +328,7 @@
         <div id="cont-profile" class="c-sec" style="display:none;">
             <div style="padding:20px; text-align:center;">
                 <div id="digital-id-card" class="id-card-premium">
-                    <div id="id-locked-layer" class="id-card-locked-layer" style="display:none;">
+                    <div id="id-locked-layer" class="id-card-locked-layer" style="display:none; flex-direction:column; align-items:center; padding:8px;">
                         <i class="fas fa-lock" style="font-size:40px; margin-bottom:10px;"></i>
                         <h3 style="margin:0; font-size:16px;">EM ANÁLISE</h3>
                         <p style="font-size:10px; margin-top:5px; opacity:0.8;">Aguardando liberação da organização.</p>
@@ -1814,7 +1814,7 @@ refreshListsOnly();
 <script src="maintenance-admin.js?v=1"></script>
 <script src="roster-policy.js?v=3"></script>
 <script src="offline-journal.js?v=1"></script>
-<script src="script.js?v=201"></script>
+<script src="script.js?v=202"></script>
 <script src="login-recovery-ui.js?v=5"></script>
 <script src="direct-timing.js?v=6"></script>
 

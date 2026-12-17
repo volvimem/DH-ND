@@ -854,6 +854,10 @@ window.isCarteirinhaGlobalLiberada = function() {
 window.isCarteirinhaLiberada = function(user) {
 
     if (!user) return false;
+    if (athleteCalendar?.seasonAccess) {
+        return sameAthleteView(athleteCalendar) && user.uid === athleteCalendar.uid &&
+            cleanCPF(user.cpf) === athleteCalendar.cpf && athleteCalendar.cardReleased === true;
+    }
 
     // Caso a organização tenha liberado todo mundo
     if (window.isCarteirinhaGlobalLiberada()) {
@@ -1030,7 +1034,7 @@ function stopAthleteRead() {
     view.started = false;
 }
 
-function openAthleteCalendar(uid, cpf) {
+function openAthleteCalendar(uid, cpf, seasonAccess) {
     stopAthleteRead();
     if (activeDatabaseRef) activeDatabaseRef.off('value');
     activeDatabaseRef = null;
@@ -1041,7 +1045,8 @@ function openAthleteCalendar(uid, cpf) {
         delete offlineServerScoring[key];
         delete offlineScoringView[key];
     }
-    athleteCalendar = {root:DB_KEY, uid, cpf, events:'waiting', tempos:'waiting', started:false};
+    athleteCalendar = {root:DB_KEY, uid, cpf, events:'waiting', tempos:'waiting', started:false,
+        seasonAccess:seasonAccess && DB_KEY === loginProfileRoot(), cardReleased:null};
     resetOfflineWait();
 }
 
@@ -1090,18 +1095,52 @@ async function readAthleteCalendar() {
         }
     }
     try {
+        if (view.seasonAccess) {
+            // A função verifica a ficha e a temporada. O cliente não recebe a configuração
+            // administrativa nem os documentos dos demais atletas.
+            const result = await awaitWithTimeout(accountAction(auth.currentUser, {
+                action:'athlete-season', cpf:view.cpf, year:SYSTEM_YEAR
+            }), 12000, 'calendar/timeout', 'Consulta pendente');
+            if (!current() || request.signal.aborted) return;
+            if (result?.year !== SYSTEM_YEAR || typeof result.cardReleased !== 'boolean' ||
+                !Array.isArray(result.events) || !Array.isArray(result.results) ||
+                result.events.some(e=>!e || e.year!==SYSTEM_YEAR || !Number.isSafeInteger(e.id) || typeof e.t!=='string')) throw new Error();
+            const ids = new Set(result.events.map(e=>e.id));
+            const times = result.results.map(t=>{
+                if (!t || !ids.has(t.evtId) || !/^p\d+$/.test(t.pilot) || typeof t.own!=='boolean') throw new Error();
+                // A interface antiga agrupa por cpf. Apenas o próprio piloto recupera o
+                // identificador local. Para todos os demais usamos a referência da resposta.
+                return {...t, cpf:t.own ? loggedUser.cpf : t.pilot};
+            });
+            db.events = result.events;
+            db.tempos = times;
+            checkDbIntegrity();
+            recalcRanking();
+            view.cardReleased = result.cardReleased;
+            view.events = view.tempos = 'ok';
+            return;
+        }
         const token = await awaitWithTimeout(auth.currentUser.getIdToken(), 8000, 'calendar/auth-timeout', 'Sessão não confirmada');
         if (!token || !current() || request.signal.aborted) return;
         await Promise.all([load('events',token), load('tempos',token)]);
-    } catch (_) {
+    } catch (error) {
+        if (current() && view.seasonAccess) {
+            view.cardReleased = null;
+            if (['functions/permission-denied','functions/unauthenticated'].includes(error?.code)) {
+                db.events = []; db.tempos = []; db.ranking = [];
+                view.events = view.tempos = 'denied';
+            }
+        }
         // O estado final distingue falta de confirmação de uma temporada vazia.
     } finally {
         clearTimeout(timeout);
         if (current()) {
             view.request = null;
+            if (view.seasonAccess && view.events !== 'ok') view.cardReleased = null;
             for (const key of ['events','tempos']) if (view[key] === 'loading') view[key] = 'failed';
             view.updated = Date.now();
             if (athleteReadIdentity()) window.dhndMaintenance.confirmOpenSession();
+            if (currentTab === 'profile') updateCardLive();
             refreshDataNotice();
             if (['tempos','ranking','race'].includes(currentTab)) {
                 if (currentTab !== 'race') populatePublicFilters(currentTab);
@@ -1677,6 +1716,7 @@ if (auth) auth.onAuthStateChanged(account => {
             db.events = [];
             db.tempos = [];
             athleteCalendar.events = athleteCalendar.tempos = 'waiting';
+            athleteCalendar.cardReleased = null;
             updateOfflineStatus();
         }
         return;
@@ -2147,7 +2187,9 @@ document.addEventListener("DOMContentLoaded", function() {
             options += `<option value="${DB_KEY}">HISTÓRICO ${SYSTEM_YEAR}</option>`;
         }
         selSeason.innerHTML = options;
-        selSeason.value = DB_KEY.includes('archive') ? DB_KEY : 'year:' + SYSTEM_YEAR;
+        const syncSeason = () => { selSeason.value = DB_KEY.includes('archive') ? DB_KEY : 'year:' + SYSTEM_YEAR; };
+        syncSeason();
+        window.addEventListener('pageshow', syncSeason);
     }
     if(DB_KEY.includes('archive')) { document.body.classList.add('archive-mode'); const badge = document.getElementById('archive-badge-display'); if(badge) badge.style.display = 'block'; }
     
@@ -2729,13 +2771,14 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
             const token = await awaitWithTimeout(account.getIdToken(), 8000, 'profile/timeout', 'Tempo de autenticação esgotado');
             if (!sameSession()) return false;
             const url = firebaseConfig.databaseURL + '/' + root + '/users.json?auth=' + encodeURIComponent(token);
-            let onlyOwnProfile = false;
+            let onlyOwnProfile = false, seasonAccess = false;
             const users = await awaitWithTimeout(fetch(url, {cache:'no-store', referrerPolicy:'no-referrer'}).then(async response => {
                 if (response.status === 401 || response.status === 403) {
                     // Uma conta de atleta pode consultar apenas a própria ficha.
                     onlyOwnProfile = true;
                     try {
-                        const {profile} = await accountAction(account,{action:'own-profile',cpf:cpfClean});
+                        const {profile, seasonAccess:api} = await accountAction(account,{action:'own-profile',cpf:cpfClean});
+                        seasonAccess = api === 1;
                         if (sameSession() && profile?.role === 'USER' && profile.uid === uid && cleanCPF(profile.cpf) === cpfClean) return [profile];
                     } catch (_) {}
                     throw Object.assign(new Error('Ficha não confirmada'), {code:'profile/denied'});
@@ -2774,7 +2817,7 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
                 db = {users:[result.user], events:[], tempos:[], ranking:[], notifications:[], auditLog:[], x1_duels:[],
                     config:{phone:'',allowAllIDs:false,categories:window.DHNDCategories.withEnduro(DEFAULT_CATS)}};
                 rosterState = window.DHNDRoster.capture(db.users);
-                openAthleteCalendar(uid, cpfClean);
+                openAthleteCalendar(uid, cpfClean, seasonAccess);
             } else if (result.user && DB_KEY===root && typeof recordOfflineRoster==='function' && typeof replaceRoster==='function') {
                 stopAthleteRead();
                 athleteCalendar = null;
@@ -3096,7 +3139,7 @@ if (btnAdm) {
 
 function nav(t) { if (!maintenanceAllowsApp()) return; if (t !== 'profile') clearProfileRecoveryKey(); currentTab = t;
 if (t !== 'adm') setMasterPasswordVisible(false);
-if (['calendar','tempos','ranking'].includes(t)) refreshAthleteCalendarIfNeeded();
+if (['calendar','tempos','ranking','profile'].includes(t)) refreshAthleteCalendarIfNeeded();
 try { localStorage.setItem(LAST_TAB_KEY, t); } catch (_) {} document.querySelectorAll('.bar-item').forEach(b => b.classList.remove('active')); if(document.getElementById('btn-'+t)) document.getElementById('btn-'+t).classList.add('active');
 document.querySelectorAll('.c-sec').forEach(e => { e.style.display='none'; e.classList.remove('active'); }); const activeSec = document.getElementById('cont-'+t); if(activeSec) { activeSec.style.display='block'; activeSec.classList.add('active');
 } if(t === 'tempos' || t === 'ranking') populatePublicFilters(t); if(t === 'profile') { updateCardLive(); loadProfileData(); } if(t === 'adm') tryOpenAdmin(true);
@@ -3288,14 +3331,15 @@ function updateCardLive() { if(!loggedUser) return; const setText = (id, val) =>
 if(el) el.innerText = val; }; setText('card-name', loggedUser.nome); setText('card-cat', window.DHNDCategories.categoryLabel(loggedUser.cat)); setText('card-city', `${loggedUser.city} - ${loggedUser.uf || 'PE'}`); setText('card-cpf', loggedUser.cpf);
 setText('card-team', loggedUser.team || "INDEPENDENTE"); setText('card-cbc', loggedUser.cbc || "NÃO INFORMADA"); const img = document.getElementById('card-img-display'); if(img) { img.crossOrigin = "anonymous";
 let picUrl = loggedUser.selfie || "https://via.placeholder.com/80"; img.src = picUrl; } const yearEl = document.getElementById('card-year-display'); if(yearEl) yearEl.innerText = SYSTEM_YEAR;
-const isGlobalReleased =
-    window.isCarteirinhaGlobalLiberada();
-
-const isUserReleased =
-    window.isCarteirinhaLiberada(loggedUser); const layer = document.getElementById('id-locked-layer'); const btn = document.getElementById('btn-dl-card');
-if(isGlobalReleased || isUserReleased) { if(layer) layer.style.display = 'none'; if(btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> SALVAR CARTEIRINHA';
+const isUserReleased = window.isCarteirinhaLiberada(loggedUser); const layer = document.getElementById('id-locked-layer'); const btn = document.getElementById('btn-dl-card');
+const pendingCard = athleteCalendar && !isUserReleased && athleteCalendar.cardReleased === null;
+if (layer) {
+    layer.querySelector('h3').textContent = pendingCard ? 'EM CONSULTA' : 'EM ANÁLISE';
+    layer.querySelector('p').textContent = pendingCard ? 'Liberação ainda não confirmada.' : 'Aguardando liberação da organização.';
+}
+if(isUserReleased) { if(layer) layer.style.display = 'none'; if(btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-save"></i> SALVAR CARTEIRINHA';
 btn.style.background = 'var(--pe-blue)'; } } else { if(layer) layer.style.display = 'flex'; if(btn) { btn.disabled = true;
-btn.innerHTML = '<i class="fas fa-lock"></i> BLOQUEADO'; btn.style.background = '#999'; } } }
+btn.innerHTML = pendingCard ? 'AGUARDANDO CONFIRMAÇÃO' : '<i class="fas fa-lock"></i> BLOQUEADO'; btn.style.background = '#999'; } } }
 
 // ==========================================================
 // 9. EVENTOS, INSCRIÇÕES E LISTAS DE CONTEÚDO (HOME)
@@ -6633,7 +6677,11 @@ function filterPilots(ctx, force) {
 // FUNÇÃO PARA MUDAR A TEMPORADA
 // ==========================================
 window.changeSeason = function(newSeasonKey) {
-    if(typeof offlineDraftMode==='function' && offlineDraftMode()) return toast('MANTENHA A TEMPORADA ABERTA ATÉ A INTERNET VOLTAR.', 'error');
+    if(typeof offlineDraftMode==='function' && offlineDraftMode()) {
+        const select=document.getElementById('season-selector');
+        if(select) select.value=DB_KEY.includes('archive') ? DB_KEY : 'year:' + SYSTEM_YEAR;
+        return toast('MANTENHA A TEMPORADA ABERTA ATÉ A INTERNET VOLTAR.', 'error');
+    }
     const selected = /^year:(\d{4})$/.exec(String(newSeasonKey));
     if (selected) {
         const year = Number(selected[1]);

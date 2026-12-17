@@ -195,7 +195,16 @@ function createEnrollment({auth, now, HttpsError, serviceCall, findAuthUser, isA
         if (!finish) {
             const row=locate(await rosterMatches(db,account,cpf,'own_profile_read'),cpf,uid);
             if (row.kind!=='linked') throw denied();
-            return {profile:ownProfile(row.profile)};
+            if (request.data.action==='athlete-season') {
+                const year=request.data.year;
+                if(!Number.isInteger(year) || year<2026 || year>Math.max(new Date(now()).getUTCFullYear()+1,2027)) {
+                    throw new HttpsError('invalid-argument','Temporada inválida.');
+                }
+                await ensureOnline(db);
+                const {readAthleteSeason}=require('./athlete-season');
+                return readAthleteSeason(db,row.profile,cpf,year,serviceCall);
+            }
+            return {profile:ownProfile(row.profile),seasonAccess:1};
         }
         await ensureOnline(db);
         const {receipt}=request.data;

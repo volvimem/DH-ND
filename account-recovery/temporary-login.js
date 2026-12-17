@@ -326,7 +326,8 @@ function createRecoveryHandlers({
         const adminUid = configuredAdmin('issue_config');
         const action = request.data?.action;
         if (action === 'activation-ready') return {activation:'v2'};
-        if (action === 'activation-finish' || action === 'own-profile') {
+        if (action === 'athlete-season-ready') return {seasonAccess:1};
+        if (action === 'activation-finish' || action === 'own-profile' || action === 'athlete-season') {
             if (!request.auth?.uid) throw invalidCode();
             return enrollment.self(request, await serviceCall('self_connect', getDatabase), adminUid);
         }
