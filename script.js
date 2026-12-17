@@ -47,6 +47,8 @@ function getEventYear(event) {
 
 let currentTab = 'calendar'; let loggedUser = null; let currentAdmSection = null;
 let verifiedLoginIdentity = null;
+let athleteCalendar = null;
+let offlineWaitTimer = null, offlineWaitExpired = false;
 let maintenanceDomReady = false;
 let maintenanceAppOpened = false;
 let maintenanceSavedSession = null;
@@ -86,6 +88,8 @@ function mainMaintenanceChanged(state) {
         }
     }
     if (!state.allowed) {
+        stopAthleteRead();
+        resetOfflineWait();
         maintenanceAppOpened = false;
         if (activeDatabaseRef) { activeDatabaseRef.off('value'); activeDatabaseRef = null; }
         stopRosterSync();
@@ -99,13 +103,19 @@ function mainMaintenanceChanged(state) {
     }
     if (!maintenanceDomReady) return;
     if (state.offline) {
+        if (athleteCalendar) stopAthleteRead();
         if (currentTab === 'adm' && currentAdmSection && !['menu','events','results'].includes(currentAdmSection)) openAdmSection('menu');
         window.DHNDDirectDesk?.refresh();
         return;
     }
-    if (database && !activeDatabaseRef) startDatabaseSync();
+    if (database && !athleteCalendar && !activeDatabaseRef) startDatabaseSync();
     if (loggedUser && !maintenanceAppOpened) initApp(true);
     else if (!loggedUser && !maintenanceRestoringUser) mostrarLoginInicial();
+    if (athleteCalendar) {
+        if (!state.onlineReady && !athleteCalendar.request) athleteCalendar.started = false;
+        if (state.onlineReady && !athleteCalendar.started) void readAthleteCalendar();
+        return;
+    }
     if (state.onlineReady && loggedUser && typeof flushOfflineJournal === 'function') {
         if (rosterReady() && verifiedOfflineIdentity()) void flushOfflineJournal();
         else if (rosterConnected) void confirmRosterFromFirebase();
@@ -656,7 +666,7 @@ const showLoginAfterLogout = loadStartupSession();
 window.dhndMaintenance = window.DHNDMaintenance.create({
     database, auth, databaseURL: firebaseConfig.databaseURL,
     identity: () => loggedUser || maintenanceRestoringUser || maintenanceSavedSession?.user,
-    offlineIdentity: () => typeof verifiedOfflineIdentity === 'function' ? verifiedOfflineIdentity() : null,
+    offlineIdentity: () => athleteCalendar ? athleteReadIdentity() : verifiedOfflineIdentity(),
     onChange: state => { void Promise.resolve().then(() => mainMaintenanceChanged(window.dhndMaintenance.state || state)); },
     onLogin: () => mostrarLoginInicial(),
     onLogout: () => window.fazerLogout()
@@ -994,6 +1004,152 @@ function canJournalPlan(plan, actor) {
     return false;
 }
 
+// A ficha individual é confirmada pelo servidor. Esta sessão só consulta
+// eventos e tempos pelas regras existentes, sem acesso à lista de atletas.
+function sameAthleteView(view) {
+    const user = auth?.currentUser;
+    return !!view && view === athleteCalendar && view.root === DB_KEY &&
+        loggedUser?.role === 'USER' && loggedUser.uid === view.uid && cleanCPF(loggedUser.cpf) === view.cpf &&
+        user?.uid === view.uid && user.email?.toLowerCase() === view.cpf + '@dhpe.com.br' &&
+        verifiedLoginIdentity?.uid === view.uid && verifiedLoginIdentity.cpf === view.cpf;
+}
+
+// Continuação somente da consulta já aberta. Não autoriza edições ou a fila de gravações.
+function athleteReadIdentity() {
+    const view = athleteCalendar;
+    if (!maintenanceAppOpened || !sameAthleteView(view) || view.root.includes('archive') ||
+        view.events !== 'ok' || view.tempos !== 'ok') return null;
+    return {uid:view.uid, cpf:view.cpf};
+}
+
+function stopAthleteRead() {
+    const view = athleteCalendar;
+    if (!view) return;
+    view.request?.abort();
+    view.request = null;
+    view.started = false;
+}
+
+function openAthleteCalendar(uid, cpf) {
+    stopAthleteRead();
+    if (activeDatabaseRef) activeDatabaseRef.off('value');
+    activeDatabaseRef = null;
+    stopRosterSync();
+    rosterStatus = 'unavailable';
+    offlineAuthorityUid = '';
+    for (const key of ['events', 'tempos']) {
+        delete offlineServerScoring[key];
+        delete offlineScoringView[key];
+    }
+    athleteCalendar = {root:DB_KEY, uid, cpf, events:'waiting', tempos:'waiting', started:false};
+    resetOfflineWait();
+}
+
+function refreshDataNotice() {
+    updateOfflineStatus();
+    if (maintenanceAppOpened && currentTab === 'calendar' && maintenanceAllowsApp()) renderContent('calendar');
+}
+
+async function readAthleteCalendar() {
+    const view = athleteCalendar;
+    if (!sameAthleteView(view) || !maintenanceAppOpened || !maintenanceOnlineReady() || view.request) return;
+    const request = view.request = new AbortController();
+    const current = () => sameAthleteView(view) && view.request === request && maintenanceAppOpened &&
+        window.dhndMaintenance.state.allowed && !window.dhndMaintenance.state.offline;
+    view.started = true;
+    view.events = view.tempos = 'loading';
+    resetOfflineWait();
+    refreshDataNotice();
+    const timeout = setTimeout(() => request.abort(), 12000);
+    async function load(name, token) {
+        try {
+            const path = firebaseConfig.databaseURL + '/' + view.root + '/' + name + '.json';
+            const response = await fetch(path + '?auth=' + encodeURIComponent(token), {
+                signal:request.signal, cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error'
+            });
+            if (!current()) return;
+            if (response.status === 401 || response.status === 403) {
+                db[name] = [];
+                view[name] = 'denied';
+                return;
+            }
+            if (!response.ok) throw new Error();
+            const value = await response.json();
+            if (!current() || request.signal.aborted) return;
+            if (value !== null && typeof value !== 'object') throw new Error();
+            const rows = Object.values(value || {}).filter(item => item != null);
+            if (rows.some(item => typeof item !== 'object' || Array.isArray(item) ||
+                (name === 'events' && (item.id == null || typeof item.t !== 'string')))) throw new Error();
+            db[name] = rows;
+            checkDbIntegrity();
+            view[name] = 'ok';
+        } catch (_) {
+            if (current()) view[name] = 'failed';
+        } finally {
+            if (current() && name === 'events') refreshDataNotice();
+        }
+    }
+    try {
+        const token = await awaitWithTimeout(auth.currentUser.getIdToken(), 8000, 'calendar/auth-timeout', 'Sessão não confirmada');
+        if (!token || !current() || request.signal.aborted) return;
+        await Promise.all([load('events',token), load('tempos',token)]);
+    } catch (_) {
+        // O estado final distingue falta de confirmação de uma temporada vazia.
+    } finally {
+        clearTimeout(timeout);
+        if (current()) {
+            view.request = null;
+            for (const key of ['events','tempos']) if (view[key] === 'loading') view[key] = 'failed';
+            view.updated = Date.now();
+            if (athleteReadIdentity()) window.dhndMaintenance.confirmOpenSession();
+            refreshDataNotice();
+            if (['tempos','ranking','race'].includes(currentTab)) {
+                if (currentTab !== 'race') populatePublicFilters(currentTab);
+                refreshCurrentView();
+            }
+        }
+    }
+}
+
+function refreshAthleteCalendarIfNeeded() {
+    if (athleteCalendar && !athleteCalendar.request && Date.now() - athleteCalendar.updated > 60000) {
+        void readAthleteCalendar();
+    }
+}
+
+function resetOfflineWait() {
+    clearTimeout(offlineWaitTimer);
+    offlineWaitTimer = null;
+    offlineWaitExpired = false;
+}
+
+function calendarEmptyMessage() {
+    const status = athleteCalendar?.events;
+    if (status === 'denied') return 'O acesso ao calendário não foi autorizado para esta conta.';
+    if (status === 'failed') return 'Não foi possível atualizar o calendário.';
+    const confirmed = athleteCalendar ? status === 'ok' : Object.hasOwn(offlineScoringView,'events');
+    if (confirmed) return 'Nenhum evento cadastrado para ' + SYSTEM_YEAR + '.';
+    if (offlineWaitExpired || (!athleteCalendar && rosterStatus === 'unavailable') || navigator.onLine === false) {
+        return 'Calendário ainda não confirmado.';
+    }
+    return 'Carregando calendário…';
+}
+
+window.retryOfflineData = function() {
+    if (!maintenanceAppOpened || !loggedUser || athleteCalendar?.request) return;
+    if (navigator.onLine === false) return toast('VERIFIQUE SUA CONEXÃO.', 'error');
+    resetOfflineWait();
+    if (!maintenanceOnlineReady()) {
+        if (athleteCalendar) athleteCalendar.started = false;
+        void window.dhndMaintenance.refreshIdentity();
+    } else if (athleteCalendar) {
+        void readAthleteCalendar();
+    } else {
+        startDatabaseSync();
+    }
+    refreshDataNotice();
+};
+
 function updateOfflineStatus() {
     const banner = document.getElementById('offline-sync-banner');
     if (!banner) return;
@@ -1002,14 +1158,39 @@ function updateOfflineStatus() {
     try { entries = currentOfflineJournal()?.list() || []; } catch (_) { inaccessible = true; }
     const conflicts = entries.filter(entry => entry.status !== 'pending').length;
     const pending = entries.length - conflicts;
-    const ready = window.dhndMaintenance?.offlineAvailable?.() === true &&
-        Object.hasOwn(offlineScoringView,'events') && Object.hasOwn(offlineScoringView,'tempos');
+    const readOnly = !!athleteCalendar;
+    const ready = window.dhndMaintenance?.offlineAvailable?.() === true && (readOnly ? !!athleteReadIdentity() :
+        Object.hasOwn(offlineScoringView,'events') && Object.hasOwn(offlineScoringView,'tempos'));
+    const maintenance = window.dhndMaintenance?.state.enabled;
+    const archive = DB_KEY.includes('archive');
+    const failed = readOnly ? ['failed','denied'].includes(athleteCalendar.events) ||
+        (!athleteCalendar.request && ['failed','denied'].includes(athleteCalendar.tempos)) : rosterStatus === 'unavailable';
+    const waiting = maintenanceAppOpened && !active && !ready && !maintenance && !archive && !failed;
+    if (!waiting) resetOfflineWait();
+    else if (!offlineWaitTimer && !offlineWaitExpired) {
+        offlineWaitTimer = setTimeout(() => {
+            offlineWaitTimer = null;
+            offlineWaitExpired = true;
+            refreshDataNotice();
+        }, 15000);
+    }
+    const retry = banner.querySelector('[data-retry-offline]');
+    if (retry) retry.hidden = !maintenanceAppOpened || active || ready || !!athleteCalendar?.request ||
+        !(failed || offlineWaitExpired);
+    let message;
+    if (active) message = readOnly ? 'SEM INTERNET · consulta dos dados carregados.' : 'SEM INTERNET · trabalhando com os dados carregados.';
+    else if (maintenance) message = 'MANUTENÇÃO ATIVA · modo offline indisponível.';
+    else if (ready) message = readOnly ? 'PRONTO PARA CONSULTA OFFLINE.' : 'PRONTO PARA USO OFFLINE.';
+    else if (failed && athleteCalendar?.events === 'ok') message = 'CALENDÁRIO CARREGADO · tempos não confirmados.';
+    else if (failed || offlineWaitExpired) message = 'MODO ONLINE · dados offline não confirmados.';
+    else if (archive) message = 'TEMPORADA ARQUIVADA · consulta online.';
+    else message = 'ATUALIZANDO DADOS…';
     banner.hidden = !maintenanceAppOpened;
-    banner.style.background = active || pending || conflicts || inaccessible ? '#fff3cd' : ready ? '#e7f6ec' : '#f1f5f9';
-    banner.style.color = active || pending || conflicts || inaccessible ? '#603a00' : ready ? '#146c38' : '#425166';
+    const warning = active || pending || conflicts || inaccessible || failed || offlineWaitExpired;
+    banner.style.background = warning ? '#fff3cd' : ready ? '#e7f6ec' : '#f1f5f9';
+    banner.style.color = warning ? '#603a00' : ready ? '#146c38' : '#425166';
     const text = banner.querySelector('[data-offline-message]');
-    if (text) text.textContent = (active ? 'SEM INTERNET · trabalhando com os dados carregados. ' :
-        ready ? 'PRONTO PARA USO OFFLINE. ' : window.dhndMaintenance?.state.enabled ? 'MANUTENÇÃO ATIVA · modo offline indisponível. ' : 'PREPARANDO USO OFFLINE · aguarde a confirmação dos dados. ') +
+    if (text) text.textContent = message + ' ' +
         (pending ? `${pending} alteração(ões) guardada(s) neste aparelho, aguardando confirmação. ` : '') +
         (conflicts ? `${conflicts} pendência(s) precisam de conferência: o servidor foi preservado. ` : '') +
         (inaccessible ? 'Não foi possível ler as pendências deste aparelho. ' : '');
@@ -1231,7 +1412,7 @@ window.saveDB = function(moduleName = null, rosterOptions) {
 };
 
 let activeDatabaseRef = null;
-let rosterConnectionRef = null;
+let rosterConnectionRef = null, rosterConnectionListener = null;
 let rosterConnected = false;
 let rosterStatus = 'loading';
 let rosterReadNumber = 0;
@@ -1250,6 +1431,7 @@ function refreshRosterPanel() {
 }
 
 function cacheDatabase() {
+    if (athleteCalendar) return;
     // Rascunhos locais de cadastros não entram no cache antes de o Firebase confirmar.
     try {
         const snapshot={...db, users:Object.values(rosterState.raw || {}).filter(Boolean)};
@@ -1282,7 +1464,9 @@ function replaceRoster(rawUsers) {
 
 function stopRosterSync() {
     ++rosterReadNumber;
-    if (rosterConnectionRef) rosterConnectionRef.off('value');
+    // A manutenção observa a mesma referência. Desligar apenas este observador.
+    if (rosterConnectionRef && rosterConnectionListener) rosterConnectionRef.off('value', rosterConnectionListener);
+    rosterConnectionListener = null;
     rosterConnectionRef = null;
     rosterConnected = false;
     rosterStatus = 'loading';
@@ -1327,6 +1511,7 @@ async function confirmRosterFromFirebase() {
     } catch (_) {
         if (!stillCurrent()) return false;
         rosterStatus = 'unavailable';
+        updateOfflineStatus();
     } finally {
         controller.abort();
     }
@@ -1409,7 +1594,7 @@ async function saveRosterChanges(options) {
 }
 
 function startDatabaseSync() {
-    if (!database || !maintenanceAllowsApp()) return;
+    if (athleteCalendar || !database || !maintenanceAllowsApp()) return;
     if (activeDatabaseRef) activeDatabaseRef.off('value');
     stopRosterSync();
     const root = DB_KEY;
@@ -1443,10 +1628,11 @@ function startDatabaseSync() {
         activeDatabaseRef = null;
         stopRosterSync();
         rosterStatus = 'unavailable';
+        refreshDataNotice();
         refreshRosterPanel();
         console.warn('[DB] Sincronização indisponível:', error.code || 'erro de leitura');
     });
-    connection.on('value', snapshot => {
+    rosterConnectionListener = snapshot => {
         if (rosterConnectionRef !== connection || DB_KEY !== root) return;
         const connected = snapshot.val() === true;
         if (connected === rosterConnected) return;
@@ -1457,7 +1643,8 @@ function startDatabaseSync() {
             rosterStatus = 'offline';
             refreshRosterPanel();
         }
-    });
+    };
+    connection.on('value', rosterConnectionListener);
 }
 
 window.addEventListener('offline', () => {
@@ -1475,6 +1662,7 @@ window.addEventListener('pagehide', () => setMasterPasswordVisible(false));
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) setMasterPasswordVisible(false);
     if (document.visibilityState === 'visible' && rosterConnected) void confirmRosterFromFirebase();
+    if (document.visibilityState === 'visible') refreshAthleteCalendarIfNeeded();
 });
 if (database) startDatabaseSync();
 if (auth) auth.onAuthStateChanged(account => {
@@ -1482,6 +1670,16 @@ if (auth) auth.onAuthStateChanged(account => {
     if (verifiedLoginIdentity?.serverAdmin && (account?.uid !== verifiedLoginIdentity.uid ||
         account.email?.toLowerCase() !== verifiedLoginIdentity.cpf + '@dhpe.com.br')) {
         revokeServerAdmin();
+    }
+    if (athleteCalendar) {
+        if (!sameAthleteView(athleteCalendar)) {
+            stopAthleteRead();
+            db.events = [];
+            db.tempos = [];
+            athleteCalendar.events = athleteCalendar.tempos = 'waiting';
+            updateOfflineStatus();
+        }
+        return;
     }
     if (!maintenanceAllowsApp()) return;
     if (!activeDatabaseRef) startDatabaseSync();
@@ -2575,10 +2773,11 @@ async function finishLogin(cpfClean, remember, isRestoring = false) {
                 // Não reutilizar dados administrativos em uma sessão com acesso só à própria ficha.
                 db = {users:[result.user], events:[], tempos:[], ranking:[], notifications:[], auditLog:[], x1_duels:[],
                     config:{phone:'',allowAllIDs:false,categories:window.DHNDCategories.withEnduro(DEFAULT_CATS)}};
-                offlineAuthorityUid = '';
                 rosterState = window.DHNDRoster.capture(db.users);
-                rosterStatus = 'unavailable';
+                openAthleteCalendar(uid, cpfClean);
             } else if (result.user && DB_KEY===root && typeof recordOfflineRoster==='function' && typeof replaceRoster==='function') {
+                stopAthleteRead();
+                athleteCalendar = null;
                 // This read was authenticated, uncached, and tied to the same Firebase account.
                 // Reuse the confirmed roster to prepare offline admission immediately.
                 replaceRoster(users);
@@ -2637,6 +2836,9 @@ window.fazerLogout = async function() {
     try {
         for (const key of [SESS_KEY, LAST_TAB_KEY, LAST_ADM_KEY]) localStorage.removeItem(key);
     } catch (_) {}
+    stopAthleteRead();
+    athleteCalendar = null;
+    resetOfflineWait();
     loggedUser = null;
     verifiedLoginIdentity = null;
     maintenanceSavedSession = null;
@@ -2764,7 +2966,8 @@ window.recuperarComChave = async function() {
 };
 function initApp(isRestoring = false) {
     if (!maintenanceAllowsApp()) { window.dhndMaintenance.refreshIdentity(); return; }
-    maintenanceAppOpened = true; 
+    maintenanceAppOpened = true;
+    if (athleteCalendar && !athleteCalendar.started) void readAthleteCalendar();
     if(typeof recordOfflineRoster==='function' && auth?.currentUser?.uid===offlineAuthorityUid) recordOfflineRoster(auth.currentUser);
     window.dhndMaintenance?.confirmOpenSession?.();
     if(typeof verifiedOfflineIdentity==='function' && !verifiedOfflineIdentity() && rosterConnected && navigator.onLine!==false) void confirmRosterFromFirebase();
@@ -2893,6 +3096,7 @@ if (btnAdm) {
 
 function nav(t) { if (!maintenanceAllowsApp()) return; if (t !== 'profile') clearProfileRecoveryKey(); currentTab = t;
 if (t !== 'adm') setMasterPasswordVisible(false);
+if (['calendar','tempos','ranking'].includes(t)) refreshAthleteCalendarIfNeeded();
 try { localStorage.setItem(LAST_TAB_KEY, t); } catch (_) {} document.querySelectorAll('.bar-item').forEach(b => b.classList.remove('active')); if(document.getElementById('btn-'+t)) document.getElementById('btn-'+t).classList.add('active');
 document.querySelectorAll('.c-sec').forEach(e => { e.style.display='none'; e.classList.remove('active'); }); const activeSec = document.getElementById('cont-'+t); if(activeSec) { activeSec.style.display='block'; activeSec.classList.add('active');
 } if(t === 'tempos' || t === 'ranking') populatePublicFilters(t); if(t === 'profile') { updateCardLive(); loadProfileData(); } if(t === 'adm') tryOpenAdmin(true);
@@ -4841,7 +5045,7 @@ function renderContent(t) {
         window.renderModoCorridaEntrada();
         const hD = document.getElementById('calendar-highlight'); const oD = document.getElementById('calendar-others'); const pD = document.getElementById('calendar-past-bar');
         const seasonEvents = getSeasonEvents();
-        if(!seasonEvents.length) { hD.innerHTML = '<div style="padding:20px;text-align:center">Nenhum evento cadastrado.</div>'; oD.innerHTML = ''; pD.style.display = 'none'; return; } 
+        if(!seasonEvents.length) { hD.innerHTML = '<div style="padding:20px;text-align:center">' + calendarEmptyMessage() + '</div>'; oD.innerHTML = ''; pD.style.display = 'none'; return; }
         
         const activeEvents = seasonEvents.filter(e => e.status === 'OPEN');
         const inactiveEvents = seasonEvents.filter(e => e.status === 'CLOSED' || e.status === 'CANCELLED' || e.status === 'POSTPONED');

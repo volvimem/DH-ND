@@ -10,6 +10,7 @@
         html[data-dhnd-maintenance="blocked"] body > :not(#dhnd-maintenance-gate),
         html[data-dhnd-maintenance="pending"] body > :not(#dhnd-startup):not(#dhnd-maintenance-gate),
         html[data-dhnd-maintenance="allowed"][data-dhnd-restoring="true"] body > :not(#dhnd-startup) { visibility:hidden; }
+        html[data-dhnd-maintenance="allowed"]:not([data-dhnd-restoring="true"]) #main-app-container > #screen-app.active { visibility:visible; }
         html[data-dhnd-maintenance="login"] #screen-app,
         html[data-dhnd-maintenance="login"] #main-nav-bar,
         html[data-dhnd-maintenance="login"] #main-app-header { display:none !important; }
@@ -192,6 +193,7 @@
         <div id="offline-sync-banner" role="status" aria-live="polite" hidden style="flex:0 0 auto; padding:8px 12px; background:#fff3cd; color:#603a00; border-bottom:1px solid #e9bf58; font:600 12px/1.35 Arial,sans-serif;">
             <span data-offline-message></span> <small style="font-size:10px;font-weight:600;">· V0.1.27</small>
             <button type="button" hidden onclick="exportOfflinePending()" style="margin-top:4px;border:1px solid #a56a16;border-radius:5px;background:#fff;color:#603a00;padding:5px 8px;font-weight:bold;">BAIXAR PENDÊNCIAS</button>
+            <button type="button" hidden data-retry-offline onclick="retryOfflineData()" style="margin:4px 0 0 6px;min-height:36px;border:1px solid currentColor;border-radius:6px;background:white;color:var(--pe-blue);padding:6px 12px;font-weight:700;">Tentar novamente</button>
         </div>
         <div id="cont-calendar" class="c-sec active">
             <div class="section-header-area"><div class="section-title">CALENDÁRIO <span id="lbl-cal-year"></span></div></div>
@@ -1812,7 +1814,7 @@ refreshListsOnly();
 <script src="maintenance-admin.js?v=1"></script>
 <script src="roster-policy.js?v=3"></script>
 <script src="offline-journal.js?v=1"></script>
-<script src="script.js?v=200"></script>
+<script src="script.js?v=201"></script>
 <script src="login-recovery-ui.js?v=5"></script>
 <script src="direct-timing.js?v=6"></script>
 
